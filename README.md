@@ -115,6 +115,13 @@ Sideloadly 是一个免费的 Windows/Mac 工具，用你自己的 Apple ID 给 
 - 云端模拟器里用真拖动、真点按测草稿纸（`UITests/ShotsUITests.swift` 的 `testInk`，横竖屏各一整套），结果 `inktest.json`，不过就红；
   模拟器测试没过时安装包叫 `Board2-untested.ipa`，过了才另发 `Board2.ipa`。
 
+### 提问附图：拍照、带上草稿纸（1.9 起）
+
+- 问答面板的图片按钮弹出的菜单里有系统自带的"拍照"。1.8 以前 Info.plist 没写相机用途说明，一点"拍照"就闪退；1.9 加了 `NSCameraUsageDescription`（那句话由 Gemini 写，提示词 `board2/design/gemini/pack/askdraft-ui_p1_提示词.txt`）。第一次点"拍照"会弹相机授权，点允许。
+- 图片按钮右边多一颗笔形按钮"带上草稿纸"：把这道题草稿纸上的新笔迹导出成一张图附上（算在 3 张以内）。App 用 PencilKit 画：浅色外观、白底、最长边 ≤ 2000 像素、JPEG；取全部笔迹四周留 40，写得太散（超过 3000）时取当前取景窗里看得见的那几笔。旧的 v2 网页笔迹不合进去。只读，不改笔迹、不存盘。
+- 网页侧：`board2/kit/draft.js` v13（`Kit.draft.snap`）、`kit/ask.js` v10、`kit/ask.css` v9。App 在页面最开头设 `B2Native.snap = true`，网页据此才出按钮；旧版 App 上不出。Safari / 电脑浏览器里由网页自己把 v2 笔迹画成图。
+- 云端测试：`UITests/ShotsUITests.swift` 的 `testSnap`（真拖动写 3 笔 → 真点按钮 → 缩略图、图不空白、尺寸），结果 `snaptest.json`。模拟器拆成三台并排跑（`ci/sim_shots.sh` 的 main / ink / inkw）；提交说明带 `[no-stress]` 时跳过压力测试。
+
 ### 原生界面的样子（1.4 起）
 
 - 颜色、三档动效时长（0.12 / 0.2 / 0.3 秒）和缓动曲线照网页 `kit/shell.css`、`kit/theme.css`，昼夜两套跟着网页走（`Sources/Design.swift`）。

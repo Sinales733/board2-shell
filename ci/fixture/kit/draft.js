@@ -57,7 +57,13 @@
      本机存不下时留在内存里补传；问答面板放大后放不下工具条时整个收起（不再折成多列）；报给 App 的工具条位置用算出来的目标位置（不等过渡结束）；
      问答面板、抽屉、提示条一出现 / 消失立刻报；旧版 App（B2Native.v < 4）不藏网页的草稿纸按钮；键盘弹着时旧稿按可见区域错开。
      工具条按钮在手指 / 笔抬起（pointerup）时就生效，不等浏览器合成的 click：模拟器里实测，刚在 App 的画布上写完字，
-     第一下点工具条的 click 要晚将近 2 秒才到（App 1.8 测试日志），1.7 真机上工具条“点了好久才动”也是这个样子。 */
+     第一下点工具条的 click 要晚将近 2 秒才到（App 1.8 测试日志），1.7 真机上工具条“点了好久才动”也是这个样子。
+     v13（2026-12-06，配 App 1.9）：导出成一张图（问答面板的“带上草稿纸”，kit/ask.js 调 Kit.draft.snap()，回 {ok, data: JPEG 的 data URL, w, h} 或 {ok: false, why: 'empty' | 'error'}）。
+     取哪块：全部笔迹的包围盒四周各留 40；包围盒最长边超过 3000（纸面单位）时，改取取景窗（草稿纸开着是现在看到的那块，收着是这道题存的取景窗）里看得见的那几笔的包围盒（四周留 40、不超出取景窗），
+     取景窗里一笔都没有就取最后一笔四周。白底、深色墨（白天那套颜色），最长边 ≤ 2000 像素、最多放大 3 倍，JPEG 0.85。
+     App 里（B2Native.snap）：发 {k: 'snap', id, req, max: 2000} 给 App，App 用 PencilKit 按同样的规矩画好交回 Kit.draft.native.snap({req, ok, data, w, h, why})；旧 v2 笔迹不合进去。
+     不在 App 里：用离屏 canvas 把 v2 矢量笔迹画出来（橡皮照样擦）。旧版 App（有 B2Native.ink、没有 snap）不能导出，Kit.draft.canSnap() 为假，问答面板不出按钮。
+     导出只读：不改笔迹、不改取景窗、不存盘。 */
 (function () {
   'use strict';
   const $ = (s) => document.querySelector(s);
@@ -479,13 +485,16 @@
     cv.style.width = W + 'px'; cv.style.height = H + 'px';
   }
   const widthAt = (st, pr) => (st.e ? st.w : st.w * (0.42 + 0.95 * pr));
-  function style(st) {
-    ctx.globalCompositeOperation = st.e ? 'destination-out' : 'source-over';
-    ctx.strokeStyle = ctx.fillStyle = st.e ? '#000' : PAL[theme()][st.c] || PAL[theme()].ink;
-    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  /* 画到哪：g = {c: 画布的 2d 上下文, x, y, z: 取景窗, r: 设备像素比, pal: 颜色表}；不给就是屏幕上这张（导出成图时给离屏的那张） */
+  const LIVE = () => ({ c: ctx, x: V.x, y: V.y, z: V.z, r: dpr(), pal: PAL[theme()] });
+  function style(st, g) {
+    const c = g ? g.c : ctx, pal = g ? g.pal : PAL[theme()];
+    c.globalCompositeOperation = st.e ? 'destination-out' : 'source-over';
+    c.strokeStyle = c.fillStyle = st.e ? '#000' : pal[st.c] || pal.ink;
+    c.lineCap = 'round'; c.lineJoin = 'round';
   }
   /* 一笔的坐标系：笔里的点（相对起点的屏幕像素）→ 设备像素 */
-  function setST(st, s) { const r = dpr(); ctx.setTransform(r * s, 0, 0, r * s, r * (V.x + st.o[0] * V.z), r * (V.y + st.o[1] * V.z)); }
+  function setST(st, s, g) { g = g || LIVE(); const r = g.r; g.c.setTransform(r * s, 0, 0, r * s, r * (g.x + st.o[0] * g.z), r * (g.y + st.o[1] * g.z)); }
   /* 正在写的这一笔：第 i 个点到了，画从上一段中点到这一段中点的二次曲线（控制点是第 i-1 个点），粗细取控制点的压感 */
   function seg(st, i) {
     const p = st.p, n = p.length / 3; if (i < 1 || i >= n) return;
@@ -502,27 +511,28 @@
   }
   /* 整笔重画：屏幕上不到 0.7 像素的相邻点跳过；粗细按 7% 一档取整，同一档的连续几段并成一条路径一次画；太细的笔画至少 0.4 像素宽 */
   const LQ = 0.07;
-  function drawAll(st) {
-    const p = st.p, n = p.length / 3, s = V.z * st.k;
-    setST(st, s); style(st);
+  function drawAll(st, g) {
+    g = g || LIVE(); const C = g.c;
+    const p = st.p, n = p.length / 3, s = g.z * st.k;
+    setST(st, s, g); style(st, g);
     const minW = st.e ? 0 : 0.4 / s, step = 0.7 / s, q = (w) => { const ws = Math.max(w * s, 0.01); return Math.exp(Math.round(Math.log(ws) / LQ) * LQ) / s; };
-    if (n === 1) { ctx.beginPath(); ctx.arc(p[0], p[1], Math.max(minW, widthAt(st, p[2])) / 2, 0, Math.PI * 2); ctx.fill(); return; }
+    if (n === 1) { C.beginPath(); C.arc(p[0], p[1], Math.max(minW, widthAt(st, p[2])) / 2, 0, Math.PI * 2); C.fill(); return; }
     const ix = [0]; let lx = p[0], ly = p[1];
     for (let i = 1; i < n - 1; i++) { const x = p[i * 3], y = p[i * 3 + 1]; if (Math.abs(x - lx) + Math.abs(y - ly) >= step) { ix.push(i); lx = x; ly = y; } }
     ix.push(n - 1);
     const m = ix.length; let cw = -1;
-    if (m === 2) { ctx.lineWidth = Math.max(minW, widthAt(st, p[2])); ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(p[(n - 1) * 3], p[(n - 1) * 3 + 1]); ctx.stroke(); return; }
+    if (m === 2) { C.lineWidth = Math.max(minW, widthAt(st, p[2])); C.beginPath(); C.moveTo(p[0], p[1]); C.lineTo(p[(n - 1) * 3], p[(n - 1) * 3 + 1]); C.stroke(); return; }
     const X = (j) => p[ix[j] * 3], Y = (j) => p[ix[j] * 3 + 1], P = (j) => p[ix[j] * 3 + 2];
     for (let j = 1; j < m; j++) {
       const x0 = j === 1 ? X(0) : (X(j - 2) + X(j - 1)) / 2, y0 = j === 1 ? Y(0) : (Y(j - 2) + Y(j - 1)) / 2;
       const cx = X(j - 1), cy = Y(j - 1), x1 = (cx + X(j)) / 2, y1 = (cy + Y(j)) / 2;
       const w = q(Math.max(minW, widthAt(st, P(j - 1))));
-      if (w !== cw) { if (cw > 0) ctx.stroke(); ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x0, y0); cw = w; }
-      ctx.quadraticCurveTo(cx, cy, x1, y1);
+      if (w !== cw) { if (cw > 0) C.stroke(); C.lineWidth = w; C.beginPath(); C.moveTo(x0, y0); cw = w; }
+      C.quadraticCurveTo(cx, cy, x1, y1);
     }
     const xl = X(m - 1), yl = Y(m - 1), w = q(Math.max(minW, widthAt(st, P(m - 1))));
-    if (w !== cw) { ctx.stroke(); ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo((X(m - 2) + xl) / 2, (Y(m - 2) + yl) / 2); }
-    ctx.lineTo(xl, yl); ctx.stroke();
+    if (w !== cw) { C.stroke(); C.lineWidth = w; C.beginPath(); C.moveTo((X(m - 2) + xl) / 2, (Y(m - 2) + yl) / 2); }
+    C.lineTo(xl, yl); C.stroke();
   }
   function visible(st, W, H) {
     const b = bbox(st), z = V.z;
@@ -532,9 +542,9 @@
     if (!D.open || !D.doc) return;
     const t0 = performance.now();
     size(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
-    const W = innerWidth, H = innerHeight; let n = 0;
-    for (const st of D.doc.s) if (visible(st, W, H)) { drawAll(st); n++; }
-    if (D.cur && D.cur.st && D.cur.st.p.length && !D.doc.s.includes(D.cur.st)) drawAll(D.cur.st);
+    const W = innerWidth, H = innerHeight, g = LIVE(); let n = 0;
+    for (const st of D.doc.s) if (visible(st, W, H)) { drawAll(st, g); n++; }
+    if (D.cur && D.cur.st && D.cur.st.p.length && !D.doc.s.includes(D.cur.st)) drawAll(D.cur.st, g);
     ctx.globalCompositeOperation = 'source-over'; ctx.setTransform(1, 0, 0, 1, 0, 0);
     D.xf = null; D.rv = { x: V.x, y: V.y, z: V.z }; cv.style.transform = '';
     D.rms = performance.now() - t0; D.stats.renders++; D.stats.drawn = n;
@@ -816,6 +826,61 @@
   }
   if (window.visualViewport) { visualViewport.addEventListener('resize', natView); visualViewport.addEventListener('scroll', natView); }
 
+  /* ---------- 导出成一张图（问答面板的“带上草稿纸”）：规矩见文件头 v13 ---------- */
+  const SNAP_MAX = 2000, SNAP_PAD = 40, SNAP_BIG = 3000, SNAP_UP = 3, SNAP_WAIT = 20000;
+  const canSnap = () => !(window.B2Native && window.B2Native.ink) || !!(NI() && window.B2Native.snap);
+  const snapWait = new Map(); let snapReq = 0;
+  /* 只读地取一道题的 v2 草稿（和 load 一样两边取新的那份，但不动 D、不存盘） */
+  async function readDoc(id) {
+    const local = stored(LKEY + id, null); let srv = null;
+    if (D.server !== false) {
+      try { const r = await fetch('draft?id=' + encodeURIComponent(id) + '&t=' + Date.now()); if (r.ok) srv = (await r.json()).doc || null; } catch (e) {}
+    }
+    const pick = local && local.doc && (!srv || (local.doc.t || 0) > (srv.t || 0)) ? local.doc : srv;
+    return fix(pick ? JSON.parse(JSON.stringify(pick)) : null)[0];
+  }
+  const boxOf = (bs) => bs.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])], [Infinity, Infinity, -Infinity, -Infinity]);
+  const pad = (b, k) => [b[0] - k, b[1] - k, b[2] + k, b[3] + k];
+  async function snapV2(id) {
+    const doc = D.id === id && D.doc && !D.doc.ph ? D.doc : await readDoc(id);
+    const ss = doc.s.slice(); if (D.id === id && D.cur && D.cur.st && D.cur.st.p.length && !ss.includes(D.cur.st)) ss.push(D.cur.st);
+    const ink = ss.filter((x) => !x.e);
+    if (!ink.length) return { ok: false, why: 'empty' };
+    let r = pad(boxOf(ink.map(bbox)), SNAP_PAD);
+    if (Math.max(r[2] - r[0], r[3] - r[1]) > SNAP_BIG) {
+      /* 太大：取现在看到的那块（收着时用这道题存的取景窗）和笔迹相交的地方 */
+      const W = innerWidth, H = innerHeight;
+      let v = { x: 0, y: 0, z: 1 };
+      if (D.id === id && D.doc === doc) v = { x: V.x, y: V.y, z: V.z };
+      else if (doc.view) v = { x: W / 2 - doc.view.cx * doc.view.z, y: H / 2 - doc.view.cy * doc.view.z, z: doc.view.z };
+      const vis = [-v.x / v.z, -v.y / v.z, (W - v.x) / v.z, (H - v.y) / v.z];
+      const seen = ink.map(bbox).filter((b) => b[2] > vis[0] && b[0] < vis[2] && b[3] > vis[1] && b[1] < vis[3]);   // 看得见的那几笔，再收紧到它们四周
+      const b = seen.length ? pad(boxOf(seen), SNAP_PAD) : null;
+      r = b ? [Math.max(vis[0], b[0]), Math.max(vis[1], b[1]), Math.min(vis[2], b[2]), Math.min(vis[3], b[3])] : pad(bbox(ink[ink.length - 1]), SNAP_PAD);
+    }
+    const w0 = r[2] - r[0], h0 = r[3] - r[1], s = Math.min(SNAP_MAX / Math.max(w0, h0), SNAP_UP);
+    const w = Math.max(1, Math.min(SNAP_MAX, Math.round(w0 * s))), h = Math.max(1, Math.min(SNAP_MAX, Math.round(h0 * s)));
+    const layer = document.createElement('canvas'); layer.width = w; layer.height = h;
+    const g = { c: layer.getContext('2d'), x: -r[0] * s, y: -r[1] * s, z: s, r: 1, pal: PAL.day };   // 橡皮在这张透明层上擦，擦不到白底
+    ss.forEach((st) => drawAll(st, g));
+    const out = document.createElement('canvas'); out.width = w; out.height = h;
+    const o = out.getContext('2d'); o.fillStyle = '#fff'; o.fillRect(0, 0, w, h); o.drawImage(layer, 0, 0);
+    const data = out.toDataURL('image/jpeg', 0.85); layer.width = layer.height = out.width = out.height = 0;
+    if (!/^data:image\/jpeg;base64,/.test(data)) return { ok: false, why: 'error' };
+    return { ok: true, data, w, h };
+  }
+  function snap() {
+    const id = keyNow();
+    if (!canSnap()) return Promise.resolve({ ok: false, why: 'error' });
+    if (!NI()) return snapV2(id).catch(() => ({ ok: false, why: 'error' }));
+    return new Promise((res) => {
+      const req = ++snapReq;
+      const t = setTimeout(() => { if (snapWait.delete(req)) res({ ok: false, why: 'error' }); }, SNAP_WAIT);
+      snapWait.set(req, (o) => { clearTimeout(t); res(o && o.ok && typeof o.data === 'string' ? { ok: true, data: o.data, w: +o.w || 0, h: +o.h || 0 } : { ok: false, why: o && o.why === 'empty' ? 'empty' : 'error' }); });
+      tell({ k: 'snap', id, req, max: SNAP_MAX });
+    });
+  }
+
   /* ---------- Apple Pencil 双击（原生套壳派发） ---------- */
   addEventListener('b2-pencil-doubletap', () => {
     if (!D.open) { ui.tool = 'pen'; saveUI(); paintTool(); open().then(() => flash('pen')); return; }
@@ -824,7 +889,7 @@
   window.B2PencilDoubleTap = () => window.dispatchEvent(new CustomEvent('b2-pencil-doubletap'));
 
   window.Kit = window.Kit || {};
-  Kit.draft = { D, ui, V, open, close, flush, render, fix, homeView, setView, get doc() { return D.doc; }, get gesture() { return G; },
+  Kit.draft = { D, ui, V, open, close, flush, render, fix, homeView, setView, snap, canSnap, get doc() { return D.doc; }, get gesture() { return G; },
     /* 诊断：工具条上有没有"按着没松"的残留（测试在触摸被取消之后看） */
     dbg: () => ({ down: !!downEl, touchPending: !!touchPending, lastClose }),
     /* App 调：at 是 App 画布现在的取景窗 {x, y, z}（屏幕 = 纸面 × z + (x, y)），旧 v2 笔迹跟着它画 */
@@ -843,5 +908,7 @@
       retryPending,
       /* App：画布上笔落下了（掌根先压在工具条上、笔后落下）：工具条上还没抬起的那一下作废 */
       penDown() { downEl = null; },
+      /* App 交回导出的图：{req, ok, data, w, h} 或 {req, ok: false, why} */
+      snap(o) { const f = o && snapWait.get(o.req); if (f) { snapWait.delete(o.req); f(o); } },
     } : null };
 })();

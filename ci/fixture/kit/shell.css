@@ -87,7 +87,7 @@ svg { display: block; }
 .opts.pickf .opt[data-v=no] .mk { color: var(--faint); }
 
 /* ---- 右边：画面 + 一行结论 + 进度条 ---- */
-.main { min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto auto; }
+.main { min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto auto; }   /* 列宽写死成可用宽度：不写的话段多的进度条（段名不换行）会把这一列撑宽，画面跟着被拉出屏幕 */
 .stagewrap { position: relative; min-height: 0; padding: 10px 14px 0; }
 .stage { width: 100%; height: 100%; touch-action: none; }
 .empty { position: absolute; inset: 0; display: none; place-items: center; text-align: center; padding: 40px; font: 700 26px/1.6 var(--serif); color: var(--muted); }
@@ -163,6 +163,15 @@ svg { display: block; }
 .bar-c .seg .cs i::after { inset: auto; left: -1px; right: 0; top: -2px; height: 2px; }
 .bar-c .thumb { width: 2px; height: 22px; border-radius: 1px; background: var(--acc); }
 .bar-c .track.drag .thumb { scale: 1.5 1.2; }
+
+/* 段多、段名排不下（.crowd，shell.js 的 fitBar 量出来才加）：线按步数等比分；段名只留当前段和不碰别人的几段（.show），其余淡出、点了按位置跳；
+   当前段名贴着两头时往里挪一点（--dx），不出界 */
+.bar.crowd .seg { flex: var(--n) 1 0; }
+.bar.crowd .seg .nm { translate: var(--dx, 0) 0; transition: color var(--t-mid), opacity var(--t-mid), translate var(--m-fast), transform var(--m-fast); }
+.bar.crowd .seg .nm:not(.show) { opacity: 0; pointer-events: none; }
+.bar-b.crowd .segs { gap: 8px; }
+.bar-b.crowd .seg .cs { align-self: stretch; gap: 0; justify-content: space-between; }
+.bar-b.crowd .seg .cs i { flex: 0 1 7px; min-width: 3px; height: auto; aspect-ratio: 1; }
 
 /* ---- 讲过的题、书页、提示 ---- */
 .scrim { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .5); opacity: 0; pointer-events: none; transition: opacity var(--t-big) var(--ease); }
@@ -274,7 +283,7 @@ svg { display: block; }
 .app.reading .opt.rdon { opacity: 1; border-color: var(--acc); }
 .app.quiet .fbx { display: none; }
 .app.none .fbx > :not(.dbtn) { display: none; }   /* 没有题的空页：只留草稿纸按钮 */
-.app.mock .stagewrap > .fbx:has(.dbtn.open) { display: flex !important; }   /* 补练里画面那一层整个藏着；草稿纸开着时按钮留着（和以前一样） */
+.app.mock .stagewrap > .fbx:has(.dbtn) { display: flex !important; }   /* 补练里画面那一层整个藏着，草稿纸按钮照样留着（11-30：以前只在草稿纸开着时留，补练里打不开草稿纸；App 也靠它的位置摆自己的按钮） */
 .app.mock .fbx > :not(.dbtn) { display: none !important; }
 /* 面板本身（.fbp、分页、问答、报修）的样式在 kit/ask.css */
 .rds { display: flex; flex-direction: column; gap: 6px; }
@@ -415,6 +424,7 @@ svg { display: block; }
 .mopt:disabled { opacity: .35; border-color: var(--line); color: var(--faint); }
 .mopt[data-v=ok] { opacity: 1; border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
 .mopt[data-v=no] { opacity: 1; border-color: var(--no); background: rgba(229, 118, 111, .13); color: var(--no); }
+.mopt.me:not([data-v=ok]):not([data-v=no]) { opacity: 1; border-color: var(--acc); color: var(--acc); }   /* 没有可靠答案的选择题：点了的那项等自己报对错 */
 .mopt[data-v=ok]::after, .mopt[data-v=no]::after { position: absolute; top: 6px; right: 10px; font-size: 16px; }
 .mopt[data-v=ok]::after { content: '✓'; } .mopt[data-v=no]::after { content: '✗'; }
 #mkBtns { margin-top: auto; }
@@ -473,7 +483,7 @@ svg { display: block; }
 .xdoc { display: none; position: relative; }
 .xdoc [hidden] { display: none !important; }
 .app.xin { --rail: 384px; }
-.app.xin .cap, .app.xin .opts, .app.xin .rdin { display: none; }
+.app.xin .cap, .app.xin:not(.gating) .opts, .app.xin .rdin { display: none; }   /* 选项只在开讲前露出来（11-30：以前一直藏着，有选项的新讲法题开讲前没东西可点） */
 .app.xin:not(.gating) .bigscan { display: none; }
 .app.xin:not(.gating) .xdoc { display: block; order: 1; flex: 1 1 auto; min-height: 0; margin: 0 -12px; padding: 4px 14px 40vh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
 .app.xin .gbtns { order: 2; }
@@ -540,6 +550,7 @@ svg { display: block; }
   .app.xin .rhead { flex: none; }
   .app.xin:not(.gating) .xdoc { padding-bottom: 30vh; }
   .app.xin.gating .gbtns { flex-direction: row; }
+  .app.xin.gating .rail .opts { flex: none; }   /* 开讲前的 A–D 一行，不撑满竖着的左栏 */
 }
 /* 新讲法的题干（左栏顶部那条原题）：给一个最大高度，超出的在框里滑；底下一个小箭头点开 / 收起。题干短的没有箭头 */
 .stemtog { display: none; }

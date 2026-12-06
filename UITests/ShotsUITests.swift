@@ -751,6 +751,188 @@ final class ShotsUITests: XCTestCase {
         return steps
     }
 
+    // MARK: - 带上草稿纸（1.9）：真实触摸写几笔 → 问答面板里点"带上草稿纸" → 缩略图出现、图不是空白、尺寸对得上
+
+    /// 横屏一遍：空草稿纸点一下出提示、不加图；草稿纸开着写 3 笔、点一下 → 缩略图传好、图里有字、尺寸和笔迹范围对得上、
+    /// 传到电脑的字节数和 App 导出的一样、笔迹和取景窗没被动过；收起草稿纸再点一下（走本机存的那份）→ 第二张，和第一张一样大。
+    /// 每个点击只点一次、不重试。结果写 snaptest.json（ci/check_selftest.py 按名单核对），截图 snap-*.png，导出的图 snaptest-landscape.snap-<n>.jpg。
+    func testSnap() {
+        _ = http("_online"); _ = http("_resetdrafts")
+        let o = "landscape", ori = UIDeviceOrientation.landscapeLeft, name = "snaptest-" + o
+        let app = XCUIApplication()
+        let readyURL = outDir.appendingPathComponent(name + ".ready"), stateURL = outDir.appendingPathComponent(name + ".state.json")
+        let cmdURL = outDir.appendingPathComponent(name + ".cmd")
+        var steps: [[String: Any]] = []
+        func step(_ n: String, _ ok: Bool, _ note: String) {
+            steps.append(["name": n, "ok": ok, "note": note])
+            print("SNAP \(n) ok=\(ok) \(note)")
+            if !ok { XCTFail("\(n) — \(note)") }
+        }
+        func launch() {
+            XCUIDevice.shared.orientation = ori
+            for u in [readyURL, stateURL, cmdURL] { try? FileManager.default.removeItem(at: u) }
+            app.launchEnvironment = ["B2_OUT": outDir.path, "B2_NAME": name]
+            app.launchArguments = ["-b2shot", "inktest", "-b2theme", "night", "-b2q", "2009-01", "-b2server", server]
+            app.launch()
+            XCUIDevice.shared.orientation = ori
+            let deadline = Date().addingTimeInterval(45)
+            while Date() < deadline && !FileManager.default.fileExists(atPath: readyURL.path) { Thread.sleep(forTimeInterval: 0.3) }
+            Thread.sleep(forTimeInterval: 1.5)
+        }
+        func state() -> [String: Any] {
+            guard let d = try? Data(contentsOf: stateURL), let x = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [:] }
+            return x
+        }
+        func native() -> [String: Any] { state()["native"] as? [String: Any] ?? [:] }
+        func web() -> [String: Any] { state()["web"] as? [String: Any] ?? [:] }
+        func ask() -> [String: Any] { web()["ask"] as? [String: Any] ?? [:] }
+        func ims() -> [[String: Any]] { ask()["im"] as? [[String: Any]] ?? [] }
+        func count() -> Int { native()["count"] as? Int ?? -1 }
+        func lastSnap() -> [String: Any] { native()["snap"] as? [String: Any] ?? [:] }
+        func settle(_ t: TimeInterval = 0.5) { Thread.sleep(forTimeInterval: t) }
+        func cmd(_ c: String) { try? c.write(to: cmdURL, atomically: true, encoding: .utf8); Thread.sleep(forTimeInterval: 1.0) }
+        func wh() -> (Double, Double) { ((web()["W"] as? Double) ?? 1180, (web()["H"] as? Double) ?? 820) }
+        let base: XCUIElement = app.windows.firstMatch
+        func at(_ x: Double, _ y: Double) -> XCUICoordinate {
+            let (W, H) = wh()
+            return base.coordinate(withNormalizedOffset: CGVector(dx: x / W, dy: y / H))
+        }
+        func center(_ r: [Double]?) -> (Double, Double)? { guard let r = r, r.count == 4, r[2] > 0 else { return nil }; return (r[0] + r[2] / 2, r[1] + r[3] / 2) }
+        func tapRect(_ r: [Double]?) -> Bool { guard let c = center(r) else { return false }; at(c.0, c.1).tap(); return true }
+        /// 最多等 t 秒，直到 cond 成立（只是等结果出来，动作本身只做一次）
+        func until(_ t: TimeInterval, _ cond: () -> Bool) -> Bool {
+            let end = Date().addingTimeInterval(t)
+            while Date() < end { if cond() { return true }; Thread.sleep(forTimeInterval: 0.2) }
+            return cond()
+        }
+        func isOpen() -> Bool { (web()["open"] as? Bool) == true && (native()["open"] as? Bool) == true }
+        let tgEl = app.buttons.matching(identifier: "b2draftToggle").firstMatch
+        func tapToggle() -> Bool {
+            if tgEl.waitForExistence(timeout: 3) && tgEl.isHittable { tgEl.tap(); return true }
+            return tapRect(native()["toggle"] as? [Double])
+        }
+        func shotPNG(_ f: String) { try? XCUIScreen.main.screenshot().pngRepresentation.write(to: outDir.appendingPathComponent(f)) }
+        /// 测试自己量一张 JPEG：宽、高、非白像素（R+G+B < 690）占比
+        func measure(_ url: URL) -> (Int, Int, Double)? {
+            guard let d = try? Data(contentsOf: url), let cg = UIImage(data: d)?.cgImage else { return nil }
+            let w = cg.width, h = cg.height
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            var n = 0
+            for i in stride(from: 0, to: px.count, by: 4) where Int(px[i]) + Int(px[i + 1]) + Int(px[i + 2]) < 690 { n += 1 }
+            return (w, h, Double(n) / Double(w * h))
+        }
+        // 界面上的字从示例页的 kit/ui.json 取（Gemini 写的，测试不写死）
+        var emptyText = ""
+        if let d = http("kit/ui.json").data(using: .utf8), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+           let a = (j["ui"] as? [String: Any])?["ask"] as? [String: Any] { emptyText = a["snapEmpty"] as? String ?? "" }
+
+        // ---- 干净状态 ----
+        launch(); cmd("resetall"); app.terminate(); launch()
+        _ = app.webViews.firstMatch.waitForExistence(timeout: 10)
+        step("button shown in this App (B2Native.snap)", (ask()["flag"] as? Bool) == true && (ask()["canSnap"] as? Bool) == true && (ask()["snapHidden"] as? Bool) == false,
+             "flag=\(ask()["flag"] ?? "nil") canSnap=\(ask()["canSnap"] ?? "nil") hidden=\(ask()["snapHidden"] ?? "nil")")
+
+        // ---- 打开问答面板（点气泡一下） ----
+        let tb = tapRect(ask()["bubble"] as? [Double])
+        let fbOn = until(3) { ((web()["fb"] as? [String: Any])?["on"] as? Bool) == true }
+        settle(0.8)
+        step("open ask panel (one tap on bubble)", tb && fbOn, "tapped=\(tb) on=\(fbOn)")
+
+        // ---- 空草稿纸：点一下 → 提示草稿纸是空的、不加图（垫底的旧 v2 笔迹不算） ----
+        let n0 = lastSnap()["n"] as? Int ?? 0
+        let t0 = Int(Date().timeIntervalSince1970 * 1000)
+        let te = tapRect(ask()["snap"] as? [Double])
+        let gotEmpty = until(8) { (lastSnap()["n"] as? Int ?? 0) > n0 }
+        let toastOK = until(3) { ((ask()["toasts"] as? [[String: Any]]) ?? []).contains { ($0["t"] as? String) == emptyText && ($0["at"] as? Int ?? 0) >= t0 - 500 } }
+        shotPNG("snap-empty-\(o).png")
+        let ls0 = lastSnap()
+        step("empty draft: one tap shows the empty hint, no thumbnail",
+             te && gotEmpty && (ls0["why"] as? String) == "empty" && toastOK && ims().isEmpty && !emptyText.isEmpty,
+             "tapped=\(te) why=\(ls0["why"] ?? "nil") toast='\(emptyText)' seen=\(toastOK) toasts=\(ask()["toasts"] ?? "nil") thumbs=\(ims().count) v2=\(web()["v2"] ?? "nil") (screenshot snap-empty-\(o).png)")
+
+        // ---- 打开草稿纸（问答面板开着），手指写 3 笔 ----
+        let tg = tapToggle()
+        let opened = until(3) { isOpen() }
+        settle(0.8)
+        step("open draft with ask panel open (one tap)", tg && opened, "tapped=\(tg) open=\(isOpen()) panel=\((web()["fb"] as? [String: Any])?["panel"] ?? "nil")")
+        cmd("finger on")
+        let (W, H) = wh()
+        let lines: [((Double, Double), (Double, Double))] = [((W * 0.12, H * 0.30), (W * 0.40, H * 0.33)),
+                                                            ((W * 0.18, H * 0.42), (W * 0.34, H * 0.58)),
+                                                            ((W * 0.30, H * 0.24), (W * 0.30, H * 0.62))]
+        for (i, l) in lines.enumerated() {
+            let before = count()
+            at(l.0.0, l.0.1).press(forDuration: 0.3, thenDragTo: at(l.1.0, l.1.1), withVelocity: XCUIGestureVelocity(250), thenHoldForDuration: 0.3)
+            let ok = until(2) { count() == before + 1 }
+            step("write stroke \(i + 1)", ok, "count \(before)->\(count())")
+        }
+        settle(1.5)
+        let prints0 = native()["prints"] as? [String] ?? [], view0 = native()["view"] as? [Double] ?? [], c0 = count()
+
+        // ---- 草稿纸开着：点一下"带上草稿纸" ----
+        let n1 = lastSnap()["n"] as? Int ?? 0
+        let imgs0 = ((try? JSONSerialization.jsonObject(with: Data(http("_imgs").utf8)) as? [[String: Any]]) ?? []).count
+        let t1 = tapRect(ask()["snap"] as? [Double])
+        let up1 = until(15) { let x = ims(); return x.count == 1 && (x[0]["st"] as? String) == "ok" && ((x[0]["probe"] as? [String: Any])?["w"] as? Int ?? 0) > 0 }
+        settle(0.5)
+        shotPNG("snap-thumb-open-\(o).png")
+        let ls1 = lastSnap(), im1 = ims().first ?? [:], pr1 = im1["probe"] as? [String: Any] ?? [:]
+        step("draft open: one tap adds an uploaded thumbnail", t1 && up1 && (ls1["n"] as? Int ?? 0) == n1 + 1 && (ls1["ok"] as? Bool) == true && (ls1["mode"] as? String) == "open" && ask()["thumb"] is [Double],
+             "tapped=\(t1) uploaded=\(up1) snap=\(ls1.filter { $0.key != "rect" }) thumb=\(ask()["thumb"] ?? "nil") (screenshot snap-thumb-open-\(o).png)")
+        // 图不是空白、尺寸合理：测试自己量 App 存下的那张，再和页面上缩略图量到的对一遍
+        let f1 = (ls1["file"] as? String).map { outDir.appendingPathComponent($0) }
+        let m1 = f1.flatMap { measure($0) }
+        // 期望的长宽比：三笔在屏幕上的范围（100% 时纸面和屏幕一样大）四周各加 40
+        let ss = native()["strokes"] as? [[Double]] ?? []
+        var ex = [Double.infinity, Double.infinity, -Double.infinity, -Double.infinity]
+        for s in ss where s.count == 4 { ex = [min(ex[0], s[0], s[2]), min(ex[1], s[1], s[3]), max(ex[2], s[0], s[2]), max(ex[3], s[1], s[3])] }
+        let expRatio = (ex[2] - ex[0] + 80) / (ex[3] - ex[1] + 80)
+        if let m = m1 {
+            let ratio = Double(m.0) / Double(m.1)
+            step("exported image is not blank", m.2 > 0.003 && m.2 < 0.5, "nonWhite=\(String(format: "%.4f", m.2)) (App measured \(ls1["nonWhite"] ?? "nil"), page thumbnail measured \(pr1["nonWhite"] ?? "nil")) file=\(f1?.lastPathComponent ?? "nil")")
+            step("exported image size is sensible", max(m.0, m.1) <= 2000 && min(m.0, m.1) >= 100 && m.0 == (ls1["w"] as? Int ?? -1) && m.1 == (ls1["h"] as? Int ?? -1)
+                 && abs(ratio / expRatio - 1) < 0.15 && (pr1["w"] as? Int) == m.0 && (pr1["h"] as? Int) == m.1,
+                 "jpeg \(m.0)x\(m.1) ratio \(String(format: "%.3f", ratio)) vs strokes+40 \(String(format: "%.3f", expRatio)) (stroke box \(ex.map { Int($0) })) page thumbnail \(pr1["w"] ?? "nil")x\(pr1["h"] ?? "nil") rect=\(ls1["rect"] ?? "nil") scale=\(ls1["scale"] ?? "nil")")
+        } else {
+            step("exported image is not blank", false, "no exported file (snap=\(ls1))")
+            step("exported image size is sensible", false, "no exported file")
+        }
+        let imgs = http("_imgs")
+        let up = Array(((try? JSONSerialization.jsonObject(with: Data(imgs.utf8)) as? [[String: Any]]) ?? []).dropFirst(imgs0))
+        step("uploaded bytes equal exported bytes", up.count == 1 && (up.first?["size"] as? Int) == (ls1["bytes"] as? Int) && (ls1["bytes"] as? Int ?? 0) > 0,
+             "server got \(imgs) exported \(ls1["bytes"] ?? "nil") bytes")
+        let v1 = native()["view"] as? [Double] ?? []
+        step("export leaves strokes and view untouched", count() == c0 && (native()["prints"] as? [String] ?? []) == prints0 && v1 == view0,
+             "count \(c0)->\(count()) prints same=\((native()["prints"] as? [String] ?? []) == prints0) view \(view0)->\(v1)")
+
+        // ---- 收起草稿纸，再点一下（这回读本机存的那份） ----
+        cmd("finger auto")
+        let tc = tapToggle()
+        let closed = until(3) { (web()["open"] as? Bool) == false && (native()["open"] as? Bool) == false }
+        settle(1.0)
+        step("close draft (one tap)", tc && closed, "tapped=\(tc) closed=\(closed)")
+        let n2 = lastSnap()["n"] as? Int ?? 0
+        let t2 = tapRect(ask()["snap"] as? [Double])
+        let up2 = until(15) { let x = ims(); return x.count == 2 && x.allSatisfy { ($0["st"] as? String) == "ok" && (($0["probe"] as? [String: Any])?["w"] as? Int ?? 0) > 0 } }
+        settle(0.5)
+        shotPNG("snap-thumb-closed-\(o).png")
+        let ls2 = lastSnap(), m2 = (ls2["file"] as? String).flatMap { measure(outDir.appendingPathComponent($0)) }
+        step("draft closed: one tap adds a second thumbnail from the saved drawing",
+             t2 && up2 && (ls2["n"] as? Int ?? 0) == n2 + 1 && (ls2["ok"] as? Bool) == true && (ls2["mode"] as? String) == "local"
+                && m2 != nil && m2!.2 > 0.003 && m2!.0 == (m1?.0 ?? -1) && m2!.1 == (m1?.1 ?? -2),
+             "tapped=\(t2) uploaded=\(up2) snap=\(ls2.filter { $0.key != "rect" }) measured=\(m2.map { "\($0.0)x\($0.1) nonWhite \(String(format: "%.4f", $0.2))" } ?? "nil") first=\(m1.map { "\($0.0)x\($0.1)" } ?? "nil") (screenshot snap-thumb-closed-\(o).png)")
+
+        app.terminate()
+        let pass = !steps.isEmpty && steps.allSatisfy { ($0["ok"] as? Bool) == true }
+        if let d = try? JSONSerialization.data(withJSONObject: ["pass": pass, "steps": steps], options: [.prettyPrinted, .sortedKeys]) {
+            try? d.write(to: outDir.appendingPathComponent("snaptest.json"))
+        }
+        XCUIDevice.shared.orientation = .portrait
+    }
+
     /// 两张截图（PNG）逐像素比，跳过 skip 里的矩形（屏幕点坐标），返回不同的像素个数
     /// 逐像素比两张整屏截图。skip 是 App 里的坐标（点）；win 是 App 窗口在屏幕上的框、scrW 是屏幕宽（点），W 是 App 自己的宽（点）。
     /// 窗口外面（窗口模式下系统画的墙纸、时间）不比；scrSkip 是屏幕坐标里不比的框（系统的窗口按钮、缩放把手）。

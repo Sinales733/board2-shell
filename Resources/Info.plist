@@ -29,6 +29,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>用于提问时拍摄题目或手写演算附图。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用来连接你电脑上在同一个局域网里运行的讲解版服务。</string>
 	<key>UIApplicationSceneManifest</key>

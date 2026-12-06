@@ -95,8 +95,14 @@ jobs:
 
   simulator:
     # 在 iPad 模拟器里跑起 App：截主要画面（深浅两套 × 横竖），连得上 / 连不上各自检一次。不影响上面出安装包。
+    # 1.9 起拆成三台并排跑（ci/sim_shots.sh 的部分）：1.8 串着跑要 74 分钟，拆开后每台 25–40 分钟；每台上限 55 分钟
+    #   main = 动效录像 + 截图和自检；ink = 全屏真实触摸写字 + 带上草稿纸；inkw = 窗口模式真实触摸写字
     runs-on: macos-26
-    timeout-minutes: 100
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [main, ink, inkw]
 
     steps:
       - name: Checkout
@@ -111,13 +117,13 @@ jobs:
       - name: Run UI-test screenshots on iPad simulator
         run: |
           chmod +x ci/sim_shots.sh
-          ci/sim_shots.sh shots
+          ci/sim_shots.sh shots ${{ matrix.part }}
 
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: shots
+          name: shots-${{ matrix.part }}
           path: shots
           if-no-files-found: warn
           retention-days: 30
@@ -126,7 +132,8 @@ jobs:
     # 边缘压力测试：工具条每个按钮、左边缘抽屉题格各连点 300 下（ci/sim_stress.sh、UITests/StressUITests.swift），全屏 / 窗口 × 竖 / 横 四个并排跑
     # 等 build 先跑完再开始（macOS 机器同时只给几台：r29 里 build 排队 74 分钟后被取消了）
     needs: [build]
-    if: ${{ !startsWith(github.event.head_commit.message, '诊断') }}
+    # 跳过：提交说明以"诊断"开头（只跑诊断那套），或带 [no-stress]（这一版不改触摸手势，不跑压力测试；1.9 起）
+    if: ${{ !startsWith(github.event.head_commit.message, '诊断') && !contains(github.event.head_commit.message, '[no-stress]') }}
     runs-on: macos-26
     # 窗口模式下 XCUITest 每点一下要等 SpringBoard 空闲 1.5–1.8 秒（r31 窗口竖屏：2642 下用了 8382 秒），3000 下要将近 3 小时
     timeout-minutes: 330
@@ -160,7 +167,9 @@ jobs:
 
   release:
     # 编译、模拟器测试、压力测试都过了才发可交付的安装包 Board2.ipa：把 build 任务那个文件原样取下来（不解压、不重新打包），改个名再发
+    # 提交说明带 [no-stress] 时压力测试按规定跳过，这时只要编译和模拟器测试过了就发；别的情况压力测试也得过
     needs: [build, simulator, stress]
+    if: ${{ always() && needs.build.result == 'success' && needs.simulator.result == 'success' && (needs.stress.result == 'success' || (needs.stress.result == 'skipped' && contains(github.event.head_commit.message, '[no-stress]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

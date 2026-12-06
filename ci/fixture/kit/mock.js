@@ -161,12 +161,14 @@
 
   const it = () => M.cur.list[M.cur.i];
   const auto = (x) => x.type === 'choice' && x.auto === true && /^[A-D]$/.test(String(x.ans || ''));
+  /* 选择题都出 A–D（11-30）：答案靠得住的（auto）点了自动判；靠不住的（ans 空、auto 假）点了记下选的哪项、翻出解析，自己报对错 */
+  const isCh = (x) => x.type === 'choice';
   function show(i) {
     const C = M.cur; C.i = i; C.st = 'ask'; C.me = null;
     const x = it(), num = isMath(C.tag) ? String(secName(C.tag)).split(/\s/)[0] : C.tag.split('-')[1];
     const sl = 'mock.src.' + x.src, srcName = /^‹/.test(U(sl)) ? x.src : U(sl);   // 来源要是缩写，ui.json 里有 mock.src.<缩写> 就换成那个名字，没有就照题库原样
     $('#mkSrc').innerHTML = `<b>${esc(x.sub || num)}</b><small>${esc([srcName, x.no].filter((v) => v != null && v !== '').join(' '))}</small>`;
-    $('#mkOpts').innerHTML = auto(x) ? ['A', 'B', 'C', 'D'].map((k) => `<button class="mopt" data-k="${k}">${k}</button>`).join('') : '';
+    $('#mkOpts').innerHTML = isCh(x) ? ['A', 'B', 'C', 'D'].map((k) => `<button class="mopt" data-k="${k}">${k}</button>`).join('') : '';
     pages([x.q], true); paint();
   }
   /* 左栏：一组几道的小圆点（绿 对 / 红 错 / 圈 当前）、选项的对错、底下的按钮 */
@@ -174,12 +176,12 @@
     const C = M.cur, x = it(), last = C.i >= C.list.length - 1;
     $('#mkDots').innerHTML = C.list.map((y, k) => `<i data-s="${C.res[k] == null ? '' : C.res[k] ? 'ok' : 'no'}"${k === C.i ? ' class="cur"' : ''}></i>`).join('');
     document.querySelectorAll('.mopt').forEach((b) => {
-      const k = b.dataset.k, done = C.st === 'done';
-      b.dataset.v = done && k === x.ans ? 'ok' : done && k === C.me ? 'no' : '';
-      b.classList.toggle('me', done && k === C.me); b.disabled = done;
+      const k = b.dataset.k, done = C.st === 'done', au = auto(x);
+      b.dataset.v = !done ? '' : au ? (k === x.ans ? 'ok' : k === C.me ? 'no' : '') : k === C.me ? (C.res[C.i] ? 'ok' : 'no') : '';
+      b.classList.toggle('me', C.st !== 'ask' && k === C.me); b.disabled = C.st !== 'ask';
     });
     const btn = (a, k, c) => `<button class="gbtn${c ? ' ' + c : ''}" data-a="${a}">${esc(U(k))}</button>`;
-    $('#mkBtns').innerHTML = C.st === 'ask' ? (auto(x) ? btn('skip', 'ui.gate.skip') : btn('sol', 'ui.mock.sol', 'go'))
+    $('#mkBtns').innerHTML = C.st === 'ask' ? (isCh(x) ? btn('skip', 'ui.gate.skip') : btn('sol', 'ui.mock.sol', 'go'))
       : C.st === 'self' ? btn('right', 'ui.gate.right', 'ok') + btn('wrong', 'ui.gate.wrong', 'no')
       : last ? btn('again', 'ui.mock.again', 'go') : btn('next', 'ui.mock.next', 'go');
   }
@@ -194,7 +196,8 @@
   }
   $('#mkOpts').addEventListener('click', (e) => {
     const b = e.target.closest('.mopt'); if (!b || !M.cur || M.cur.st !== 'ask') return;
-    M.cur.me = b.dataset.k; judge(b.dataset.k === it().ans, {}); solSoon();
+    M.cur.me = b.dataset.k;
+    if (auto(it())) { judge(b.dataset.k === it().ans, {}); solSoon(); } else { M.cur.st = 'self'; paint(); sol(); }
   });
   $('#mkBtns').addEventListener('click', (e) => {
     const b = e.target.closest('.gbtn'); if (!b || !M.cur) return;

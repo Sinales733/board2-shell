@@ -1,6 +1,8 @@
 /* kit/ask.js：大画面右上角气泡点开的面板。两个分页：
    问答（默认）：像聊天。这道题的对话记录按提问时所在的步分组（标签点了跳回那一步），下面常用问法、引用条、输入框。
      发出去 POST /ask → EventSource 连 /ask/stream 边到边显示（status 一行小状态，delta 往后接字，done 定稿带出处，error 显示失败和重试）。
+     附图：输入框左边的图片按钮从相册选、或在输入框里粘贴，一问最多 3 张，先 POST /ask/img 传好，/ask 带 imgs；对话里问题下面一排缩略图，点了全屏看（详见下面“附图”一节）。
+       图片按钮右边“带上草稿纸”：把这道题的草稿纸导出成一张图附上（kit/draft.js 的 Kit.draft.snap；iPad 套壳 App 1.9 起由 App 画）。
      出处是小标签，点了全屏看书页图（双指或按钮放大，点图外关掉）；每条回答下面“还是没懂，做成动画再讲”（POST /ask/escalate，做好的重讲照旧出在面板最上面）；
      回答带更正（fix）的，在回答下面显示，气泡出小点直到看过。讲稿里长按一段、画面上长按高亮框，冒出“问这里”，点了带着那段原文来问。
      讲稿里问过问题的那一步旁边一个小标记，点了打开面板翻到那段对话。再进这道题 GET /ask/history 把对话填回来。
@@ -17,7 +19,9 @@
   const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
   const postJ = (u, body) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     .then((r) => (r.ok ? r.json().catch(() => ({})) : Promise.reject(new Error(u + ' ' + r.status))));
-  const fbp = $('#fbp'), btn = $('#btnFb'), ta = $('#fbText');
+  const fbp = $('#fbp'), btn = $('#btnFb'), ta = $('#fbText');   // 问答输入框：contenteditable 的 div（2026-12-06 起，为了 iPad 上长按能粘贴图片），字用 taVal() 取
+  const taVal = () => (ta.innerText || '').replace(/ /g, ' ');
+  const taClear = () => { ta.textContent = ''; };
   const KINDS = ['wrong', 'broken', 'unclear', 'slow', 'jumpy', 'other'];
 
   /* M[题号] = {threads}；Q 面板自己的状态。
@@ -215,6 +219,12 @@
     if (!more) return `<div class="akcites">${c0.img ? `<button class="akcite sm" data-img="${esc(c0.img)}">${BOOK}${t(c0)}</button>` : `<span class="akcite sm off">${BOOK}${t(c0)}</span>`}</div>`;
     return `<div class="akcites"><button class="akcite sm more">${BOOK}${t(c0)}<i>+${more}</i></button><div class="akcall">${cs.map(one).join('')}</div></div>`;
   }
+  /* 问题下面那排附图：点了全屏看（和出处书页同一个查看器） */
+  const imgU = (id, f) => 'ask/img?id=' + encodeURIComponent(id) + '&f=' + encodeURIComponent(f);
+  function qImgs(u) {
+    if (!Array.isArray(u.imgs) || !u.imgs.length) return '';
+    return `<div class="akqimgs">${u.imgs.map((f) => { const s = esc(imgU(S.id, f)); return `<button class="akqimg" data-full="${s}" aria-label="${esc(U('ui.ask.imgView'))}"><img src="${s}" alt="" loading="lazy" draggable="false"></button>`; }).join('')}</div>`;
+  }
   function bodyHTML(u) {
     let h = '';
     const final = u.state === 'done';
@@ -241,7 +251,7 @@
       const tu = th.turns, end = tu[tu.length - 1];
       h += `<div class="akth${th.thread && th.thread === Q.cur ? ' cur' : ''}" data-th="${esc(th.thread || '')}">`;
       if (th.quote) h += `<blockquote class="akqt">${rich(th.quote, true)}</blockquote>`;
-      tu.forEach((u) => { h += `<div class="akturn" data-k="${esc(key(th, u))}"><p class="akq">${esc(u.q)}</p><div class="akbody">${bodyHTML(u)}</div></div>`; });
+      tu.forEach((u) => { h += `<div class="akturn" data-k="${esc(key(th, u))}"><p class="akq">${esc(u.q)}</p>${qImgs(u)}<div class="akbody">${bodyHTML(u)}</div></div>`; });
       if (th.thread && end && end.state === 'done') h += Q.esc[th.thread] || th.escalated ? `<p class="akescd">${esc(U('ui.ask.escDone'))}</p>` : `<button class="akesc" data-th="${esc(th.thread)}">${esc(U('ui.ask.esc'))}</button>`;
       if (th.thread && th.thread === Q.cur) h += `<button class="aknew">${esc(U('ui.ask.newTopic'))}</button>`;
       h += '</div>';
@@ -338,7 +348,11 @@
   }
   async function send(text, o) {
     o = o || {};
-    text = String(text || '').trim(); const id = S.id; if (!text || !id) return;
+    text = String(text || '').trim(); const id = S.id; if (!id) return;
+    const mine = o.imgs === undefined;   // 用输入区里的图（重发时带原来那一问的图）
+    if (!text) { if (mine && IM.length) { toast(U('ui.ask.imgNeedText')); ta.focus(); } return; }   // 只有图没有字：要先写一句
+    if (mine && IM.some((m) => m.st !== 'ok')) return;   // 还有没传好的图（发送键这时是灰的）
+    const imgs = mine ? IM.map((m) => m.name) : (o.imgs || []);
     const P = S.P, i = P ? P.index : -1, s = P && i >= 0 ? P.steps[i] : null;
     let step = i, stepKey = s ? s.id : null;
     const quote = o.quote !== undefined ? o.quote : Q.quote, qat = o.quote !== undefined ? o.qat : Q.qat;
@@ -351,10 +365,12 @@
     if (!th && quote) body.quote = quote;
     if (S.gate) body.pretest = true;   // 还没作答（开讲前，包括“我先做”以后还没点“写完了”）：回答别泄露解法
     if (S.redo) body.inRedo = S.redo.dir;
+    if (imgs.length) body.imgs = imgs;
     if (!th) { th = { thread: null, step: body.step, stepKey: body.stepKey, quote: body.quote || null, turns: [] }; list.push(th); }
     const u = { q: text, a: '', cites: [], state: 'sending', ts: new Date().toISOString() };
+    if (imgs.length) u.imgs = imgs.slice();
     th.turns.push(u);
-    if (!o.keep) { ta.value = ''; setQuote(null); }
+    if (!o.keep) { taClear(); setQuote(null); clearImgs(); }
     render.toEnd = true; render(); paintMarks();
     try {
       const r = await postJ('ask', body);
@@ -370,10 +386,115 @@
     if (th.thread && u.n != null) { listen(S.id, th, u); render(); return; }   // 断流、服务端报错（retry:true）：再连同一个 thread/turn 的流，后端接着答，不重发
     th.turns.splice(th.turns.indexOf(u), 1);                             // POST /ask 本身没发出去：同一句重发
     if (!th.thread) list.splice(list.indexOf(th), 1);
-    send(u.q, { keep: true, th: th.thread ? th : null, quote: th.thread ? null : th.quote, qat: { step: th.step, stepKey: th.stepKey } });
+    send(u.q, { keep: true, th: th.thread ? th : null, quote: th.thread ? null : th.quote, qat: { step: th.step, stepKey: th.stepKey }, imgs: u.imgs || [] });
   }
-  $('#fbSend').onclick = () => send(ta.value);
-  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(ta.value); } });
+  $('#fbSend').onclick = () => send(taVal());
+
+  /* ---------- 附图（2026-12-06）：输入框左边的图片按钮从相册选（可多选），或在输入框里粘贴；一问最多 3 张。
+     加进来先在本机缩到最长边 2000、白底转 JPEG（0.85），POST /ask/img {id, data: base64} 传上去拿文件名
+     （base64：iPad 套壳 App 把 fetch 的请求体当文字转发，原始字节会坏）。缩略图排在输入框上面：右上角 × 去掉；没传成的点它重传。
+     有没传好的图时发送键是灰的；只有图没写字点发送，提示先写一句（服务端要求有字）。换了题，输入区里上一题的图清掉 ---------- */
+  const IMAX = 3, IM = [], fileIn = $('#akFile'), imgBox = $('#akImgs');
+  const imgMax = () => String(U('ui.ask.imgMax')).replace('{n}', IMAX);
+  function shrink(file) {
+    return new Promise((res, rej) => {
+      const url = URL.createObjectURL(file), im = new Image();
+      im.onload = () => {
+        try {
+          const W = im.naturalWidth, H = im.naturalHeight; if (!W || !H) throw new Error('empty');
+          const s = Math.min(1, 2000 / Math.max(W, H)), w = Math.max(1, Math.round(W * s)), h = Math.max(1, Math.round(H * s));
+          const c = document.createElement('canvas'); c.width = w; c.height = h;
+          const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.drawImage(im, 0, 0, w, h);   // 透明的 PNG 垫白底，不然转 JPEG 变黑
+          const d = c.toDataURL('image/jpeg', 0.85); c.width = c.height = 0;
+          if (!/^data:image\/jpeg;base64,/.test(d)) throw new Error('encode');
+          res(d);
+        } catch (e) { rej(e); } finally { URL.revokeObjectURL(url); }
+      };
+      im.onerror = () => { URL.revokeObjectURL(url); rej(new Error('decode')); };
+      im.src = url;
+    });
+  }
+  async function upImg(m) {
+    m.st = 'up'; paintImgs();
+    if (!m.data) {
+      try { m.data = await shrink(m.file); }
+      catch (e) { dropImg(m); toast(U('ui.ask.imgBad')); return; }   // 读不出来的图：直接去掉
+      if (!IM.includes(m)) return;
+      URL.revokeObjectURL(m.url); m.file = null;   // 预览换成缩过的那张，原图放掉
+      try { const b = atob(m.data.slice(m.data.indexOf(',') + 1)), u8 = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u8[i] = b.charCodeAt(i); m.url = URL.createObjectURL(new Blob([u8], { type: 'image/jpeg' })); }
+      catch (e) { m.url = m.data; }
+    }
+    try { const r = await postJ('ask/img', { id: m.id, data: m.data }); if (!r || !r.name) throw new Error('no name'); m.name = r.name; m.st = 'ok'; m.data = null; }
+    catch (e) { m.st = 'fail'; if (IM.includes(m)) toast(U('ui.ask.imgFail')); }
+    paintImgs();
+  }
+  function addImgs(files) {
+    const id = S.id; if (!id) return;
+    let fs = [...(files || [])].filter((f) => f && (/^image\//.test(f.type) || /\.(jpe?g|png|heic|heif|webp|gif|bmp)$/i.test(f.name || '')));
+    if (!fs.length) return;
+    const room = IMAX - IM.length;
+    if (fs.length > room) { toast(imgMax()); fs = fs.slice(0, Math.max(0, room)); }
+    fs.forEach((f) => { const m = { lid: ++LID, id, file: f, url: URL.createObjectURL(f), st: 'up' }; IM.push(m); upImg(m); });
+    paintImgs();
+  }
+  function dropImg(m) { const i = IM.indexOf(m); if (i < 0) return; IM.splice(i, 1); if (/^blob:/.test(m.url)) URL.revokeObjectURL(m.url); paintImgs(); }
+  function clearImgs() { IM.slice().forEach(dropImg); }
+  const X = '<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>', RE = '<svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.05-4.95M19 5v4h-4"/></svg>';
+  function paintImgs() {
+    imgBox.innerHTML = IM.map((m) => `<div class="akim ${m.st}" data-l="${m.lid}"><button class="akimv"${m.st === 'fail' ? ` aria-label="${esc(U('ui.ask.imgRetry'))}"` : ` aria-label="${esc(U('ui.ask.imgView'))}"`}><img src="${esc(m.url)}" alt="" draggable="false">${m.st === 'up' ? '<i class="akimsp"></i>' : m.st === 'fail' ? `<i class="akimre">${RE}</i>` : ''}</button><button class="akimx" aria-label="${esc(U('ui.ask.imgX'))}">${X}</button></div>`).join('');
+    imgBox.classList.toggle('on', IM.length > 0);
+    $('#akImg').classList.toggle('full', IM.length >= IMAX);
+    const sb = $('#akSnap');
+    if (sb) { sb.classList.toggle('full', IM.length >= IMAX); sb.classList.toggle('busy', !!snapping); sb.setAttribute('aria-busy', String(!!snapping)); }
+    $('#fbSend').disabled = IM.some((m) => m.st !== 'ok');
+  }
+  imgBox.addEventListener('click', (e) => {
+    const el = e.target.closest('.akim'); if (!el) return;
+    const m = IM.find((x) => String(x.lid) === el.dataset.l); if (!m) return;
+    if (e.target.closest('.akimx')) { dropImg(m); return; }
+    if (m.st === 'fail') upImg(m); else if (m.st === 'ok') page(m.url);
+  });
+  $('#akImg').onclick = () => { if (IM.length >= IMAX) { toast(imgMax()); return; } fileIn.value = ''; fileIn.click(); };   // 不加 capture：iPad 上弹“照片图库 / 拍照 / 选取文件”
+  /* 带上草稿纸（2026-12-06，配 kit/draft.js v13、App 1.9）：图片按钮右边。点一下把这道题的草稿纸导出成一张图（Kit.draft.snap），走上面同一套上传，算在 3 张以内。
+     草稿纸空着：不加图，提示 ui.ask.snapEmpty；导出失败：提示 ui.ask.snapFail。导出期间按钮转圈、再点不算。
+     旧版 App（有原生笔迹、不会导出）不出这个按钮（Kit.draft.canSnap()；draft.js 在本文件之后载入，所以这里直接看 B2Native） */
+  const snapBtn = $('#akSnap'); let snapping = false;
+  const canSnap = () => !(window.B2Native && window.B2Native.ink) || !!window.B2Native.snap;
+  if (snapBtn) snapBtn.hidden = !canSnap();
+  function addData(data, id) {
+    const m = { lid: ++LID, id, data, url: data, st: 'up' };
+    try { const b = atob(data.slice(data.indexOf(',') + 1)), u8 = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u8[i] = b.charCodeAt(i); m.url = URL.createObjectURL(new Blob([u8], { type: 'image/jpeg' })); } catch (e) {}
+    IM.push(m); upImg(m); paintImgs();
+  }
+  if (snapBtn) snapBtn.onclick = async () => {
+    const id = S.id; if (snapping || !id) return;
+    if (IM.length >= IMAX) { toast(imgMax()); return; }
+    if (!(window.Kit && Kit.draft && Kit.draft.snap)) return;
+    snapping = true; paintImgs();
+    let r; try { r = await Kit.draft.snap(); } catch (e) { r = null; }
+    snapping = false;
+    if (S.id !== id) { paintImgs(); return; }   // 等的时候换了题：这张不要
+    if (!r || !r.ok) { paintImgs(); toast(U(r && r.why === 'empty' ? 'ui.ask.snapEmpty' : 'ui.ask.snapFail')); return; }
+    if (IM.length >= IMAX) { paintImgs(); toast(imgMax()); return; }
+    addData(r.data, id);
+  };
+  fileIn.addEventListener('change', () => { addImgs(fileIn.files); fileIn.value = ''; });
+  /* 粘贴：剪贴板里的图加进来（要在这里同步取出 File：iOS 上事件结束后就读不到了）；字只粘纯文本（不带格式、不带图片进输入框） */
+  ta.addEventListener('paste', (e) => {
+    const cd = e.clipboardData; if (!cd) return;
+    e.preventDefault();
+    let fs = [...(cd.files || [])];
+    if (!fs.length) fs = [...(cd.items || [])].filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter(Boolean);
+    fs = fs.filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|heic|heif|webp|gif)$/i.test(f.name || ''));
+    const t = cd.getData('text/plain');
+    if (t) document.execCommand('insertText', false, t);
+    /* 当场把图读进内存（iOS 上剪贴板里的文件引用在事件结束后可能就读不到了），读完再加 */
+    if (fs.length) Promise.all(fs.map((f) => f.arrayBuffer().then((b) => new File([b], f.name || 'paste.png', { type: f.type || 'image/png' }), () => null)))
+      .then((xs) => { xs = xs.filter(Boolean); if (xs.length < fs.length) toast(U('ui.ask.imgBad')); addImgs(xs); });
+  });
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(taVal()); } });
+  ta.addEventListener('input', () => { if (!taVal().trim() && ta.innerHTML) taClear(); });   // 删光了以后残留的 <br>、<div> 清掉，占位字才会再出来
+  ta.addEventListener('drop', (e) => { e.preventDefault(); const t = e.dataTransfer && e.dataTransfer.getData('text/plain'); if (t) { ta.focus(); document.execCommand('insertText', false, t); } });   // 拖进来的只要字，不要格式
   /* 输入框上面原来那排常用问法（ui.ask.q1–q4）2026-11-22 他说没必要，去掉了，地方让给回答 */
   function setQuote(q, at) {
     Q.quote = q || null; Q.qat = q ? at || null : null;
@@ -383,6 +504,7 @@
   $('#akLog').addEventListener('click', (e) => {
     const st = e.target.closest('.akstep'); if (st) { const i = +st.dataset.i; if (S.P && !S.gate && i >= 0 && i < S.P.N) S.P.go(i, { replay: true }); return; }
     const c = e.target.closest('.akcite[data-img], .akref[data-img]'); if (c) { page(c.dataset.img); return; }
+    const qi = e.target.closest('.akqimg'); if (qi) { page(qi.dataset.full); return; }
     const cm = e.target.closest('.akcite.more'); if (cm) { cm.parentNode.classList.toggle('open'); return; }
     const r = e.target.closest('.akretry'); if (r) { retry(r.closest('.akturn').dataset.k); return; }
     const x = e.target.closest('.akesc'); if (x) { escalate(x.dataset.th, x); return; }
@@ -544,6 +666,7 @@
 
   /* ---------- 外壳调的几样 ---------- */
   function onOpen(id) {
+    if (IM.some((m) => m.id !== id)) clearImgs();   // 输入区里上一题的图不带到这一题
     Q.cur = null; Q.pick = false; setQuote(null); hideHere(); applySize(); render(); paintMarks(); loadHist(id);
     if (fbp.classList.contains('on') && Q.tab === 'rep') { paintForm(); loadReports(id); } else paintReps();
   }
@@ -557,7 +680,7 @@
   addEventListener('resize', () => { applySize(); if (fbp.classList.contains('on') && S.P) A.fitRail(); });
   setTab('ask'); setQuote(null); $('#rpOff').hidden = true; $('#akWarn').hidden = true; paintWide();
   /* ui.json 是异步取的：取到以后（shell 的 applyUI 之后）把这里自己拼的字重画一遍 */
-  const uiWait = setInterval(() => { if (S.ui && S.ui.ui) { clearInterval(uiWait); paintForm(); render(); paintReps(); paintNote(); paintWide(); } }, 200);
+  const uiWait = setInterval(() => { if (S.ui && S.ui.ui) { clearInterval(uiWait); paintForm(); render(); paintReps(); paintNote(); paintWide(); paintImgs(); } }, 200);
 
-  Kit.ask = { onOpen, poll, dot, toggle() { if (fbp.classList.contains('on')) closePanel(); else openPanel(); }, open: openPanel, close: closePanel, pressStage, send, M, Q, reload, paintMarks };
+  Kit.ask = { onOpen, poll, dot, toggle() { if (fbp.classList.contains('on')) closePanel(); else openPanel(); }, open: openPanel, close: closePanel, pressStage, send, M, Q, reload, paintMarks, IM, addImgs };
 })();

@@ -79,7 +79,8 @@ final class InkLayer: NSObject {
     private var testFingerOverride: Bool?
 
     /// 在页面最开头告诉网页：这里有原生笔迹，draft.js 据此不显示自己的工具条、不碰触摸。
-    static let flagScript = "window.B2Native = Object.assign(window.B2Native || {}, { ink: true, v: 4 });"
+    /// snap：1.9 起能把一道题的新笔迹导出成图（问答面板的"带上草稿纸"，kit/draft.js v13 据此才出按钮）。
+    static let flagScript = "window.B2Native = Object.assign(window.B2Native || {}, { ink: true, v: 4, snap: true });"
         // 1.8 起手指默认只挪纸：第一次打开 1.8 时把网页工具条记着的"手指书写"关掉（1.7 时可能为了能写字打开过），只做一次
         + "try{if(!localStorage.getItem('b2fingerReset18')){var u=JSON.parse(localStorage.getItem('b2draftUI')||'{}');u.finger=false;"
         + "localStorage.setItem('b2draftUI',JSON.stringify(u));localStorage.setItem('b2fingerReset18','1');}}catch(e){}"
@@ -295,6 +296,9 @@ final class InkLayer: NSObject {
             let v = view, W = canvas.bounds.width, H = canvas.bounds.height
             if v.z > 0 { let cx = (W / 2 - v.x) / v.z, cy = (H / 2 - v.y) / v.z; viewSettled = true; setView(x: W / 2 - cx, y: H / 2 - cy, z: 1); viewMoved() }
             InkDiag.shared.log("zoom100 applied")
+            return
+        case "snap":
+            snap(body, since: ProcessInfo.processInfo.systemUptime)
             return
         default:
             InkDiag.shared.log("msg \(k) (ignored)"); return
@@ -735,6 +739,142 @@ final class InkLayer: NSObject {
         return [stroke(tick, red), stroke(line, defaultInk)]
     }
 
+    // MARK: - 导出成图（1.9：问答面板的"带上草稿纸"）
+
+    /// 网页发 {k: 'snap', id, req, max}，交回 Kit.draft.native.snap({req, ok: true, data: 'data:image/jpeg;base64,…', w, h})，
+    /// 失败 {req, ok: false, why: 'empty' | 'error'}。只读：不改画布、不改取景窗、不存盘、不碰网页的旧 v2 笔迹（旧稿不合进图里）。
+    /// 取哪块：全部新笔迹的包围盒四周各留 40；包围盒（留边后）最长边超过 3000 时（无限画布写得很散，缩到 2000 像素字就看不清了），
+    /// 改取取景窗里看得见的那几笔的包围盒（四周留 40、不超出取景窗）；取景窗里一笔都没有就取最后一笔四周。
+    /// 取景窗：这道题的草稿纸开着就是现在看到的那块；收着用这道题存的取景窗（下次打开时摆的就是它），没存过按原点 100%。
+    /// 浅色外观下 PKDrawing.image(from:scale:) 画（墨是深色的），铺白底；最长边 ≤ max、最多放大 3 倍；JPEG 0.85。
+    /// 画和编码在后台队列（WWDC19 Introducing PencilKit：PKDrawing 是值类型，可以在后台队列出图，performAsCurrent 选浅色 / 深色）。
+    private static let snapPad: CGFloat = 40, snapBig: CGFloat = 3000, snapUp: CGFloat = 3
+    private let snapQueue = DispatchQueue(label: "board2.ink.snap", qos: .userInitiated)
+    /// 截图模式：导出过几张、最近一张的情况（状态文件 native.snap；图另存 <名字>.snap-<n>.jpg）
+    private var snapCount = 0
+    private var lastSnap: [String: Any] = [:]
+
+    private func snap(_ body: [String: Any], since: TimeInterval) {
+        let req: Any = body["req"] ?? NSNull()
+        guard let sid = body["id"] as? String, !sid.isEmpty else { snapReply(req, ["ok": false, "why": "error"], info: ["note": "no id"]); return }
+        // 刚抬笔、这一笔还没交到画布上：等它（最多 300 毫秒），图里要有这一笔
+        if pendingStroke && sid == id && ProcessInfo.processInfo.systemUptime - pendingSince < 0.3 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in self?.snap(body, since: since) }
+            return
+        }
+        let maxPx = CGFloat(min(max((body["max"] as? Double) ?? 2000, 200), 4000))
+        let size = canvas.bounds.size
+        if sid == id && loaded {
+            let z = canvas.zoomScale, off = canvas.contentOffset
+            let vis = CGRect(x: off.x / z, y: off.y / z, width: size.width / z, height: size.height / z)
+            snapRender(canvas.drawing, visible: vis, maxPx: maxPx, req: req, since: since, mode: "open")
+            return
+        }
+        // 草稿纸收着（或这道题还在读盘）：读本机存的那份（本机没有就只读地看一眼电脑上的 pk_ 那份），不写任何东西
+        let partial = sid == id ? canvas.drawing : nil
+        store.peek(sid) { [weak self] local, from in
+            guard let self = self else { return }
+            var d = local?.drawing ?? PKDrawing()
+            if let p = partial, !p.strokes.isEmpty { d = InkStore.merge(d, p) }
+            let vis = InkLayer.visibleRect(local?.view, size: size)
+            self.snapRender(d, visible: vis, maxPx: maxPx, req: req, since: since, mode: from)
+        }
+    }
+
+    /// 存的取景窗（屏幕中心对着的纸面点 cx, cy + 缩放 z）→ 画布内容坐标里看得见的那块；没存过按原点 100%
+    static func visibleRect(_ v: [String: Double]?, size: CGSize) -> CGRect {
+        let o = InkLayer.origin
+        if let v = v, let cx = v["cx"], let cy = v["cy"], let z = v["z"], cx.isFinite, cy.isFinite, z.isFinite, z > 0 {
+            let zz = CGFloat(z), w = size.width / zz, h = size.height / zz
+            return CGRect(x: CGFloat(cx) + o - w / 2, y: CGFloat(cy) + o - h / 2, width: w, height: h)
+        }
+        return CGRect(x: o, y: o, width: size.width, height: size.height)
+    }
+
+    /// 取哪块（画布内容坐标）；没有笔迹返回 nil
+    static func snapRect(_ d: PKDrawing, visible vis: CGRect) -> CGRect? {
+        let all = d.bounds
+        guard let last = d.strokes.last, !all.isNull, !all.isEmpty, all.width.isFinite, all.height.isFinite else { return nil }
+        let r = all.insetBy(dx: -snapPad, dy: -snapPad)
+        if max(r.width, r.height) <= snapBig { return r }
+        let seen = d.strokes.map { $0.renderBounds }.filter { !$0.isNull && $0.intersects(vis) }
+        if !seen.isEmpty {
+            let b = seen.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -snapPad, dy: -snapPad).intersection(vis)
+            if !b.isNull && !b.isEmpty { return b }
+        }
+        return last.renderBounds.insetBy(dx: -snapPad, dy: -snapPad)
+    }
+
+    private func snapRender(_ d: PKDrawing, visible vis: CGRect, maxPx: CGFloat, req: Any, since: TimeInterval, mode: String) {
+        guard let rect = InkLayer.snapRect(d, visible: vis) else {
+            snapReply(req, ["ok": false, "why": "empty"], info: ["mode": mode, "strokes": d.strokes.count, "ms": Int((ProcessInfo.processInfo.systemUptime - since) * 1000)])
+            return
+        }
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = true
+        let test = ShotMode.isOn
+        let n = d.strokes.count
+        snapQueue.async { [weak self] in
+            let side = max(rect.width, rect.height)
+            let scale = min(maxPx / side, InkLayer.snapUp)
+            let w = max(1, min(Int(maxPx), Int((rect.width * scale).rounded()))), h = max(1, min(Int(maxPx), Int((rect.height * scale).rounded())))
+            var ink: UIImage?
+            UITraitCollection(userInterfaceStyle: .light).performAsCurrent { ink = d.image(from: rect, scale: scale) }
+            let full = CGRect(x: 0, y: 0, width: w, height: h)
+            let out = UIGraphicsImageRenderer(size: full.size, format: fmt).image { c in
+                UIColor.white.setFill(); c.fill(full)
+                ink?.draw(in: full)
+            }
+            let jpg = out.jpegData(compressionQuality: 0.85), drew = ink != nil
+            var info: [String: Any] = ["mode": mode, "strokes": n, "rect": [Double(rect.minX - InkLayer.origin), Double(rect.minY - InkLayer.origin), Double(rect.width), Double(rect.height)],
+                                       "scale": Double(scale), "bytes": jpg?.count ?? 0, "ms": Int((ProcessInfo.processInfo.systemUptime - since) * 1000)]
+            if test, let jpg = jpg {
+                info["nonWhite"] = InkLayer.nonWhite(out)
+                info["jpg"] = jpg
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard let jpg = jpg, drew else { self.snapReply(req, ["ok": false, "why": "error"], info: info); return }
+                self.snapReply(req, ["ok": true, "data": "data:image/jpeg;base64," + jpg.base64EncodedString(), "w": w, "h": h], info: info)
+            }
+        }
+    }
+
+    /// 非白像素占比（截图模式自查用，测试另外自己量）
+    static func nonWhite(_ img: UIImage) -> Double {
+        guard let cg = img.cgImage else { return -1 }
+        let w = cg.width, h = cg.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return -1 }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var dark = 0
+        for i in stride(from: 0, to: px.count, by: 4) where Int(px[i]) + Int(px[i + 1]) + Int(px[i + 2]) < 3 * 230 { dark += 1 }
+        return Double(dark) / Double(max(1, w * h))
+    }
+
+    private func snapReply(_ req: Any, _ result: [String: Any], info: [String: Any]) {
+        var o = result
+        o["req"] = req
+        var meta = info
+        let jpg = meta.removeValue(forKey: "jpg") as? Data
+        snapCount += 1
+        meta["n"] = snapCount; meta["ok"] = result["ok"] ?? false; meta["why"] = result["why"] ?? NSNull()
+        meta["w"] = result["w"] ?? 0; meta["h"] = result["h"] ?? 0; meta["at"] = InkStore.now()
+        if let jpg = jpg, let dir = ShotMode.hostOut {
+            let f = ShotMode.shotName + ".snap-\(snapCount).jpg"
+            try? jpg.write(to: dir.appendingPathComponent(f))
+            meta["file"] = f
+        }
+        if ShotMode.isOn { lastSnap = meta }
+        InkDiag.shared.log("snap #\(snapCount) ok=\(result["ok"] ?? false) why=\(result["why"] ?? "-") \(meta["w"] ?? 0)x\(meta["h"] ?? 0) mode=\(meta["mode"] ?? "?") strokes=\(meta["strokes"] ?? "?") bytes=\(meta["bytes"] ?? 0) took \(meta["ms"] ?? -1)ms")
+        webView?.callAsyncJavaScript("if (window.Kit && Kit.draft && Kit.draft.native && Kit.draft.native.snap) Kit.draft.native.snap(o);",
+                                     arguments: ["o": o], in: nil, in: .page) { r in
+            if case .failure(let e) = r { InkDiag.shared.log("snap reply js error \(e.localizedDescription)") }
+        }
+    }
+
     /// 连上电脑了：把还没传过去的新笔迹都补传。done(传成功了几份)。
     func syncAll(done: ((Int) -> Void)? = nil) {
         saveNow { [weak self] in self?.store.pushAll(done: done) }
@@ -799,7 +939,7 @@ final class InkLayer: NSObject {
         let tf = toggle.frame
         return ["count": canvas.drawing.strokes.count, "strokes": strokes, "prints": prints, "open": isOpen, "id": id ?? NSNull(),
                 "view": [Double(v.x), Double(v.y), Double(v.z)], "tool": InkLayer.toolName(canvas.tool),
-                "color": colorName, "canUndo": canvas.undoManager?.canUndo ?? false, "lastTap": lastTap, "canvasFR": canvas.isFirstResponder, "editMenus": editMenuCount, "editMenusRemoved": editMenusRemoved, "toolApply": lastToolApply, "lastRects": lastRects, "beat": MainBeat.running, "maskOverlapOK": maskOverlapOK(), "passOverlap": passOverlap, "warm": warmInfo, "variant": ShotVariant.name, "pencilLogged": InkDiag.shared.contains("pencil double tap -> web"), "mainGaps": MainBeat.gaps, "mainSlow": MainBeat.slow, "lastColor": lastStrokeColor(),
+                "color": colorName, "canUndo": canvas.undoManager?.canUndo ?? false, "lastTap": lastTap, "canvasFR": canvas.isFirstResponder, "editMenus": editMenuCount, "editMenusRemoved": editMenusRemoved, "toolApply": lastToolApply, "lastRects": lastRects, "beat": MainBeat.running, "maskOverlapOK": maskOverlapOK(), "passOverlap": passOverlap, "warm": warmInfo, "variant": ShotVariant.name, "pencilLogged": InkDiag.shared.contains("pencil double tap -> web"), "mainGaps": MainBeat.gaps, "mainSlow": MainBeat.slow, "lastColor": lastStrokeColor(), "snap": lastSnap,
                 "webBtn": [Double(webBtn.minX), Double(webBtn.minY), Double(webBtn.width), Double(webBtn.height)], "covered": webBtnCovered,
                 "passRects": canvas.passRects.map { [Double($0.minX), Double($0.minY), Double($0.width), Double($0.height)] },
                 "screen": [Double(host?.bounds.width ?? 0), Double(host?.bounds.height ?? 0)],
@@ -1115,6 +1255,34 @@ final class InkStore {
                 out = Local(drawing: drawing, view: self.meta(k)["view"] as? [String: Double])
             }
             self.main { done(out) }
+        }
+    }
+
+    /// 导出成图用：只读地取一道题的新笔迹。本机有就用本机的（"local"）；本机没有就看一眼电脑上的 pk_<键>（"remote"），
+    /// 不写盘、不改 .json、不上传。都没有回 (nil, "none")。回调在主线程。
+    func peek(_ id: String, done: @escaping (Local?, String) -> Void) {
+        let k = InkStore.key(id)
+        q.async {
+            if let d = try? Data(contentsOf: self.drawingURL(k)), let drawing = try? PKDrawing(data: d) {
+                let out = Local(drawing: drawing, view: self.meta(k)["view"] as? [String: Double])
+                self.main { done(out, "local") }
+                return
+            }
+            guard var comps = InkStore.serverURL("draft").flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: true) }) else { self.main { done(nil, "none") }; return }
+            comps.queryItems = [URLQueryItem(name: "id", value: "pk_" + k), URLQueryItem(name: "t", value: String(InkStore.now()))]
+            guard let url = comps.url else { self.main { done(nil, "none") }; return }
+            var r = URLRequest(url: url)
+            r.timeoutInterval = 4
+            URLSession.shared.dataTask(with: r) { data, resp, _ in
+                var out: Local?
+                if (resp as? HTTPURLResponse)?.statusCode == 200, let data = data,
+                   let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let doc = o["doc"] as? [String: Any],
+                   let b64 = doc["data"] as? String, let bin = Data(base64Encoded: b64), let drawing = try? PKDrawing(data: bin) {
+                    out = Local(drawing: drawing, view: doc["view"] as? [String: Double])
+                }
+                let o2 = out
+                self.main { done(o2, o2 == nil ? "none" : "remote") }
+            }.resume()
         }
     }
 

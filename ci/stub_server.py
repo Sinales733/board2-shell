@@ -2,9 +2,11 @@
 
 静态文件从 ci/fixture/ 读（一道 2009 年的示例题 + kit/ + vendor/，从 board2 抄来的）。
 另外假装几个接口：/draft（存在内存里）、/status、/feedback、/records、/reports、/ask/history，
-/ask/stream 发两条 SSE 消息（自检里看 b2:// 能不能把流式回答转过去），其余 POST 一律回 {"ok": true}。
+/ask/stream 发两条 SSE 消息（自检里看 b2:// 能不能把流式回答转过去），POST /ask/img 收图（GET /ask/img 取回、/_imgs 列出），
+其余 POST 一律回 {"ok": true}。
 用法：python3 ci/stub_server.py <端口> <fixture 目录>
 """
+import base64
 import http.server
 import json
 import os
@@ -21,6 +23,7 @@ SEED_DRAFTS = {"2009-01": {"v": 2, "t": 1, "view": None, "pages": [], "s": [
     {"c": "blue", "w": 2.6, "e": 0, "k": 1, "o": [60, 560], "p": [0, 0, 0.5, 120, 4, 0.5, 240, 0, 0.5]}]}}
 DRAFTS = json.loads(json.dumps(SEED_DRAFTS))
 POSTS = []
+IMGS = []    # POST /ask/img 收到的图（原始字节），文件名 img001.jpg 起按序号
 STATE = {"offline": False}   # /_offline 以后：除了 /_ 开头的控制接口，一律不回话直接断开（App 那边当"连不上电脑"）
 
 
@@ -92,6 +95,20 @@ class H(http.server.SimpleHTTPRequestHandler):
             return self.reply({"threads": []})
         if p == "/mock":
             return self.reply({})
+        if p == "/ask/img":
+            f = (q.get("f") or [""])[0]
+            k = int(f[3:6]) if f.startswith("img") and f[3:6].isdigit() else 0
+            if not 1 <= k <= len(IMGS):
+                return self.reply({"error": "no such image"}, 404)
+            b = IMGS[k - 1]
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg" if b[:2] == b"\xff\xd8" else "image/png")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+            return
+        if p == "/_imgs":   # 测试用：收到过几张图、各多大
+            return self.reply([{"name": "img%03d.jpg" % (i + 1), "size": len(b)} for i, b in enumerate(IMGS)])
         if p == "/_posts":
             return self.reply(POSTS)
         if p == "/_offline":
@@ -126,6 +143,26 @@ class H(http.server.SimpleHTTPRequestHandler):
                 return self.reply({"error": "bad json", "len": len(raw)}, 400)
             DRAFTS[body.get("id")] = body.get("doc")
             return self.reply({"id": body.get("id"), "ok": True})
+        if p == "/ask/img":
+            # 和 server.py 一样：{id, data: base64（可带 data:…;base64, 前缀）}，只收 JPEG / PNG，回 {name, size}。
+            # 收到的图另存到 $B2_STUB_IMG_DIR/askimg-<序号>.jpg（测试拿去量是不是空白、交回样例）
+            try:
+                body = json.loads(raw.decode("utf-8"))
+                d = str(body.get("data") or "")
+                b = base64.b64decode(d[d.index(",") + 1:] if d.startswith("data:") else d, validate=False)
+            except (ValueError, TypeError):
+                return self.reply({"error": "bad body"}, 400)
+            if not (b[:3] == b"\xff\xd8\xff" or b[:8] == b"\x89PNG\r\n\x1a\n"):
+                return self.reply({"error": "not jpeg/png"}, 400)
+            IMGS.append(b)
+            name = "img%03d.jpg" % len(IMGS)
+            POSTS[-1].update({"id": body.get("id"), "name": name, "size": len(b)})
+            out = os.environ.get("B2_STUB_IMG_DIR")
+            if out:
+                os.makedirs(out, exist_ok=True)
+                with open(os.path.join(out, "askimg-%03d.jpg" % len(IMGS)), "wb") as f:
+                    f.write(b)
+            return self.reply({"name": name, "size": len(b)})
         return self.reply({"ok": True})
 
 

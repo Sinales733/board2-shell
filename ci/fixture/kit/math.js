@@ -212,7 +212,10 @@
   /* ================= 3D 图（Canvas） =================
      投影、按小块排深度的曲面画法照 engine.js；数学坐标原样用（题里的 x、y、z），相机绕 view.at 转。 */
   const COL = { blue: '#58C4DD', gold: '#F0AC5F', green: '#83C167', teal: '#5CD0B3', red: '#FC6255', yellow: '#FFE066', purple: '#9A72AC', white: '#f0efec' };
-  const rgb = (h) => { const n = parseInt((COL[h] || h).slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+  /* 昼夜：建图的时候取色（kit/theme.js 换套时先换 Kit.C 再按当前这一步重建）。white 跟着 Kit.C.ink（夜间就是 #f0efec，白天是暖墨）；
+     yellow 白天换成 kit/theme.css 里白天那一档金黄 #9a6a12（浅黄在纸色上看不见）；夜间全照 COL 不变 */
+  const colOf = (h) => (h === 'white' && Kit.C ? Kit.C.ink : h === 'yellow' && document.documentElement.dataset.theme === 'day' ? '#9a6a12' : COL[h]);
+  const rgb = (h) => { const n = parseInt((colOf(h) || h).slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
   const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
   const fn3 = (expr) => new Function('u', 'v', 't', 'with (Math) { return ' + expr + '; }');   // q.json 里写的参数式，u、v ∈ [0,1]，t 是 sweep 扫的参数
   const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -316,7 +319,12 @@
 
   /* ================= 平面图（SVG） =================
      spec.x、spec.y 坐标范围；parts：curve {y: "x 的式子", x: [a, b]}、region {top, bottom, x: [a, b]}、point {at}、label {tex, at}。 */
-  const fn1 = (expr) => new Function('x', 'with (Math) { return ' + expr + '; }');
+  /* 能拖的平面图（2026-11-26 为 m2021-22 加，不写 drag 的旧题画法不变）：
+     drag {v: "u", at: [x0, y0], k, range: [a, b], init}：一个能用手指横着拖的圆点，在 (x0 + k·u, y0)，u 限在 range 里；
+       别的部分的式子（curve.y、region.top/bottom、x 的两端、point/label/seg 的坐标，写成字符串）可以用 u，拖的时候跟着重画；
+       label 的 tex 里写 @{式子} 显示这个式子的值（两位小数）。
+     seg {from: [x, y], to: [x, y], arrow, dash}：线段（画坐标轴、虚线），arrow 为真时 to 那头带箭头。
+     每步的 fig 里写 vars: {u: [起, 中间…, 止]}：这一步里时间线把 u 拖一遍（演示），之后他自己拖。 */
   function plane(parent, box, spec) {
     const fo = E('foreignObject', { x: box.x, y: box.y, width: box.w, height: box.h }, parent);
     const wrap = div('mxfig plane'); wrap.style.cssText = `width:${box.w}px;height:${box.h}px`; fo.appendChild(wrap);
@@ -326,26 +334,38 @@
     const s = Math.min((box.w - 2 * pad) / (x1 - x0), (box.h - 2 * pad) / (y1 - y0));
     const ox = (box.w - s * (x1 - x0)) / 2 - s * x0, oy = (box.h + s * (y1 - y0)) / 2 + s * y0;
     const X = (x) => ox + s * x, Y = (y) => oy - s * y;
-    const lab = (t, at, cls) => { const d = div('mxlab' + (cls ? ' ' + cls : ''), wrap); d.innerHTML = tex(t); d.style.transform = `translate(${X(at[0]).toFixed(1)}px,${Y(at[1]).toFixed(1)}px) translate(-50%,-50%)`; return d; };
+    /* 拖动的变量：名字、当前值；式子按字符串缓存成函数 */
+    const drags = (spec.parts || []).filter((p) => p.kind === 'drag'), VN = drags.map((p) => p.v || 'u'), V = {};
+    drags.forEach((p) => { V[p.v || 'u'] = p.init != null ? p.init : (p.range || [0, 1])[0]; });
+    const FC = {};
+    const fv = (expr) => { const k = String(expr); if (!FC[k]) FC[k] = new Function('x', ...VN, 'with (Math) { return ' + k + '; }'); const f = FC[k]; return (x) => f(x, ...VN.map((n) => V[n])); };
+    const num = (e) => (typeof e === 'number' ? e : fv(e)(0));
+    const fill = (t) => String(t).replace(/@\{([^}]*)\}/g, (m, e) => { const v = num(e); return isFinite(v) ? (Math.round(v * 100) / 100).toFixed(2) : ''; });
+    const labPos = (d, at) => { d.style.transform = `translate(${X(num(at[0])).toFixed(1)}px,${Y(num(at[1])).toFixed(1)}px) translate(-50%,-50%)`; };
+    const lab = (t, at, cls) => { const d = div('mxlab' + (cls ? ' ' + cls : ''), wrap); d.innerHTML = tex(fill(t)); labPos(d, at); return d; };
     const ax = E('g', { stroke: 'rgba(167,165,155,.6)', 'stroke-width': 1.4, fill: 'none' }, sv);
     E('path', { d: `M${X(x0)},${Y(0)}H${X(x1)}M${X(x1) - 9},${Y(0) - 5}L${X(x1)},${Y(0)}L${X(x1) - 9},${Y(0) + 5}M${X(0)},${Y(y0)}V${Y(y1)}M${X(0) - 5},${Y(y1) + 9}L${X(0)},${Y(y1)}L${X(0) + 5},${Y(y1) + 9}` }, ax);
     lab('x', [x1, 0], 'axis').style.marginTop = '14px'; lab('y', [0, y1], 'axis').style.marginLeft = '-14px'; lab('O', [0, 0], 'axis').style.margin = '12px 0 0 -12px';
     const samp = (f, a, b, n) => { const pts = []; for (let i = 0; i <= n; i++) { const x = a + (b - a) * i / n; pts.push([X(x), Y(f(x))]); } return pts; };
     const pathOf = (pts) => 'M' + pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join('L');
     const parts = (spec.parts || []).map((p) => {
-      const g = E('g', null, sv), c = COL[p.color] || p.color || COL.blue, o = { id: p.id, g, els: [] };
+      const g = E('g', null, sv), c = colOf(p.color) || p.color || COL.blue, o = { id: p.id, g, els: [] };
+      let draw = null;   // 拖动时重画这一部分（只有用到式子的部分才需要；建的时候先画一次）
       if (p.kind === 'curve') {
-        const d = pathOf(samp(fn1(p.y), p.x[0], p.x[1], 160));
-        o.base = E('path', { d, fill: 'none', stroke: c, 'stroke-width': 2.4, 'stroke-opacity': 0.6 }, g);
-        o.hi = E('path', { d, fill: 'none', stroke: c, 'stroke-width': 3.6, class: 'mxglow' }, g);
+        o.base = E('path', { fill: 'none', stroke: c, 'stroke-width': 2.4, 'stroke-opacity': 0.6 }, g);
+        o.hi = E('path', { fill: 'none', stroke: c, 'stroke-width': 3.6, class: 'mxglow' }, g);
+        draw = () => { const d = pathOf(samp(fv(p.y), num(p.x[0]), num(p.x[1]), 160)); o.base.setAttribute('d', d); o.hi.setAttribute('d', d); };
       } else if (p.kind === 'region') {
-        const top = samp(fn1(p.top), p.x[0], p.x[1], 160), bot = samp(fn1(p.bottom || '0'), p.x[0], p.x[1], 160).reverse();
-        const d = pathOf(top.concat(bot)) + 'Z';
-        o.base = E('path', { d, fill: c, 'fill-opacity': 0.14 }, g);
-        o.hi = E('path', { d, fill: c, 'fill-opacity': 0.36 }, g);   // 透明度写成 fill-opacity：opacity 归时间线（autoAlpha）管
+        o.base = E('path', { fill: c, 'fill-opacity': 0.14 }, g);
+        o.hi = E('path', { fill: c, 'fill-opacity': 0.36 }, g);   // 透明度写成 fill-opacity：opacity 归时间线（autoAlpha）管
+        draw = () => {
+          const a = num(p.x[0]), b = num(p.x[1]), top = samp(fv(p.top), a, b, 160), bot = samp(fv(p.bottom || '0'), a, b, 160).reverse();
+          const d = pathOf(top.concat(bot)) + 'Z'; o.base.setAttribute('d', d); o.hi.setAttribute('d', d);
+        };
       } else if (p.kind === 'point') {
-        o.base = E('circle', { cx: X(p.at[0]), cy: Y(p.at[1]), r: 4.5, fill: c, 'fill-opacity': 0.7 }, g);
-        o.hi = E('circle', { cx: X(p.at[0]), cy: Y(p.at[1]), r: 6, fill: c, class: 'mxglow' }, g);
+        o.base = E('circle', { r: 4.5, fill: c, 'fill-opacity': 0.7 }, g);
+        o.hi = E('circle', { r: 6, fill: c, class: 'mxglow' }, g);
+        draw = () => { const cx = X(num(p.at[0])).toFixed(1), cy = Y(num(p.at[1])).toFixed(1); [o.base, o.hi].forEach((e) => { e.setAttribute('cx', cx); e.setAttribute('cy', cy); }); };
       } else if (p.kind === 'dir') {
         /* 方向箭头：曲线上 at 那一点画一个小三角，尖朝 dir（数学坐标里的方向）；of 写曲线的 id，就跟着那条曲线出现、变亮 */
         const a = Math.atan2(-p.dir[1], p.dir[0]), x0 = X(p.at[0]), y0 = Y(p.at[1]), z = p.size || 11;
@@ -353,12 +373,49 @@
         o.base = E('path', { d, fill: c, 'fill-opacity': 0.7 }, g);
         o.hi = E('path', { d, fill: c, class: 'mxglow' }, g);
         o.of = p.of;
+      } else if (p.kind === 'seg') {
+        const sw = p.width || 1.8, dash = p.dash ? '6 5' : null;
+        o.base = E('path', { fill: 'none', stroke: c, 'stroke-width': sw, 'stroke-opacity': 0.6, 'stroke-dasharray': dash, 'stroke-linecap': 'round' }, g);
+        o.hi = E('path', { fill: 'none', stroke: c, 'stroke-width': sw + 1, 'stroke-dasharray': dash, 'stroke-linecap': 'round', class: 'mxglow' }, g);
+        const hd = p.arrow ? E('path', { fill: c, 'fill-opacity': 0.8 }, g) : null;
+        draw = () => {
+          const ax0 = X(num(p.from[0])), ay0 = Y(num(p.from[1])), ax1 = X(num(p.to[0])), ay1 = Y(num(p.to[1]));
+          const d = `M${ax0.toFixed(1)},${ay0.toFixed(1)}L${ax1.toFixed(1)},${ay1.toFixed(1)}`; o.base.setAttribute('d', d); o.hi.setAttribute('d', d);
+          if (hd) { const a = Math.atan2(ay1 - ay0, ax1 - ax0), z = 9; hd.setAttribute('d', 'M' + [[z * 0.4, 0], [-z * 0.8, z * 0.55], [-z * 0.8, -z * 0.55]].map(([u, v]) => (ax1 + u * Math.cos(a) - v * Math.sin(a)).toFixed(1) + ',' + (ay1 + u * Math.sin(a) + v * Math.cos(a)).toFixed(1)).join('L') + 'Z'); }
+        };
+      } else if (p.kind === 'drag') {
+        /* 能拖的圆点：一圈慢慢闪的环提示能拖（装饰，截图 still 时不闪），透明的大圆接手指 */
+        const vn = p.v || 'u', rg = p.range || [0, 1], k = p.k || 1;
+        o.ring = E('circle', { r: 14, fill: 'none', stroke: c, 'stroke-width': 2, class: 'mxdring' }, g);
+        o.base = E('circle', { r: 8, fill: c, stroke: '#0b0b0a', 'stroke-width': 2 }, g);
+        o.hit = E('circle', { r: 26, fill: 'transparent', class: 'own-drag mxdhit' }, g);
+        draw = () => { const cx = X(num(p.at[0]) + k * V[vn]).toFixed(1), cy = Y(num(p.at[1])).toFixed(1); [o.ring, o.base, o.hit].forEach((e) => { e.setAttribute('cx', cx); e.setAttribute('cy', cy); }); };
+        let dr = null;
+        const val = (e) => { const r = sv.getBoundingClientRect(), sc = r.width / box.w || 1, wx = ((e.clientX - r.left) / sc - ox) / s; return Math.max(rg[0], Math.min(rg[1], (wx - num(p.at[0])) / k)); };
+        o.hit.addEventListener('pointerdown', (e) => { if (e.button) return; e.stopPropagation(); dr = e.pointerId; try { o.hit.setPointerCapture(e.pointerId); } catch (er) {} V[vn] = val(e); redraw(); });
+        o.hit.addEventListener('pointermove', (e) => { if (dr !== e.pointerId) return; V[vn] = val(e); redraw(); });
+        const up = (e) => { if (dr === e.pointerId) dr = null; };
+        o.hit.addEventListener('pointerup', up); o.hit.addEventListener('pointercancel', up);
       }
-      if (p.kind === 'label' || p.label) { const L = p.kind === 'label' ? p : p.label; o.lab = lab(L.tex, L.at); }
+      if (p.kind === 'label' || p.label) { const L = p.kind === 'label' ? p : p.label; o.lab = lab(L.tex, L.at); o.L = L; }
+      o.draw = draw; if (draw) draw();
       gsap.set([g].concat(o.lab ? [o.lab] : []), { autoAlpha: 0 }); if (o.hi) gsap.set(o.hi, { autoAlpha: 0 });
       return o;
     });
-    return { fo, parts, ids: parts.map((p) => p.id) };
+    /* 变量变了（手指拖、时间线演）：重画用到式子的部分，标注挪位置、换数 */
+    const dyn = (L) => /@\{/.test(L.tex) || typeof L.at[0] === 'string' || typeof L.at[1] === 'string';
+    function redraw() {
+      parts.forEach((o) => {
+        if (o.draw) o.draw();
+        if (o.lab && dyn(o.L)) { const h = tex(fill(o.L.tex)); if (o.lab._h !== h) { o.lab.innerHTML = h; o.lab._h = h; } labPos(o.lab, o.L.at); }
+      });
+    }
+    if (VN.length) {
+      let key = '';
+      const tick = () => { if (!wrap.isConnected) { gsap.ticker.remove(tick); return; } const k = VN.map((n) => (+V[n]).toFixed(4)).join(','); if (k !== key) { key = k; redraw(); } };
+      gsap.ticker.add(tick);
+    }
+    return { fo, parts, ids: parts.map((p) => p.id), V };
   }
 
   /* 一步里图的变化：on 出现（暗着）、lit 亮、没提到的收掉；sweep {部分: [起, 中间…, 止]} 这一步里把参数 t 扫一遍 */
@@ -379,7 +436,14 @@
       t.to([p.g].concat(p.lab ? [p.lab] : []), { autoAlpha: v ? 1 : 0, duration: 0.45 }, pos);
       if (p.hi) t.to(p.hi, { autoAlpha: l ? 1 : 0, duration: 0.45 }, pos);
     });
-    return pos + 0.45;
+    /* 能拖的平面图：vars {u: [起, 中间…, 止]} 这一步里把 u 演一遍（图自己每帧看 V 变没变再重画） */
+    let end = pos + 0.45;
+    if (fig.V) Object.keys(f.vars || {}).forEach((k) => {
+      const ks = [].concat(f.vars[k]); t.set(fig.V, { [k]: ks[0] }, pos);
+      ks.slice(1).forEach((v, i) => t.to(fig.V, { [k]: v, duration: i ? 1 : 1.4, ease: 'power1.inOut' }, pos + 0.3 + (i ? 1.4 + (i - 1) * 1 : 0)));
+      end = Math.max(end, pos + 0.3 + (ks.length > 1 ? 1.4 + (ks.length - 2) * 1 : 0));
+    });
+    return end;
   }
 
   /* ================= 卡片：思路、定理卡 =================

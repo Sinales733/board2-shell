@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="vendor/katex/katex.min.css">
 <link rel="stylesheet" href="kit/math.css?v=4">
 <link rel="stylesheet" href="kit/big.css?v=1">
-<link rel="stylesheet" href="kit/ask.css?v=7">
+<link rel="stylesheet" href="kit/ask.css?v=9">
 <link rel="stylesheet" href="kit/phone.css?v=2">
 <link rel="stylesheet" href="kit/theme.css?v=3">
 <link rel="stylesheet" href="kit/draft.css?v=9">
@@ -114,7 +114,10 @@
       <div class="akfoot">
         <p class="akwarn" id="akWarn" data-t="ui.ask.nobody"></p>
         <div class="akqbar" id="akQbar"><span id="akQtext"></span><button class="ic" id="akQx" data-aria="ui.ask.quoteX"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button></div>
-        <div class="fbin"><textarea id="fbText" rows="2" data-ph="ui.ask.ph"></textarea><button class="ic" id="fbSend" data-aria="ui.fb.send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></div>
+        <!-- 附图（2026-12-06）：选好、粘贴进来的图排在输入框上面一排缩略图（最多 3 张），左边的图片按钮从相册选；它右边的笔形按钮把这道题的草稿纸导出成一张图附上（#akSnap，kit/ask.js）。
+             输入框从 textarea 换成 contenteditable 的 div：iPad 上 textarea 是纯文本编辑，剪贴板里只有图时长按不出“粘贴”（WebKit 只给可富文本编辑的地方放行图片） -->
+        <div class="akimgs" id="akImgs"></div>
+        <div class="fbin"><button class="ic akimgb" id="akImg" data-aria="ui.ask.img"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="M4.5 17.5l5-4.5 3.5 3 3-2.5 3.5 3"/></svg></button><button class="ic akimgb" id="akSnap" data-aria="ui.ask.snap"><svg viewBox="0 0 24 24"><path d="M4 20l1.2-4.6L15.6 5a2.1 2.1 0 0 1 3 3L8.2 18.4zM13.8 6.8l3 3"/><path d="M13 20h7"/></svg></button><div class="aktext" id="fbText" contenteditable="true" role="textbox" aria-multiline="true" data-ph="ui.ask.ph"></div><button class="ic" id="fbSend" data-aria="ui.fb.send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button><input type="file" id="akFile" accept="image/*" multiple hidden></div>
       </div>
     </section>
     <section class="fbpane rppane" data-pane="rep">
@@ -148,9 +151,9 @@
 <script src="kit/read.js?v=6"></script>
 <script src="kit/xin.js?v=12"></script>
 <script src="kit/phone.js?v=2"></script>
-<script src="kit/shell.js?v=39"></script>
+<script src="kit/shell.js?v=40"></script>
 <script src="kit/mock.js?v=3"></script>
-<script src="kit/ask.js?v=8"></script>
-<script src="kit/draft.js?v=12"></script>
+<script src="kit/ask.js?v=10"></script>
+<script src="kit/draft.js?v=13"></script>
 </body>
 </html>

@@ -38,6 +38,8 @@
   const today = () => { if (S.today && S.today.date) return S.today.date; const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
   const allL = () => (S.today && Array.isArray(S.today.list) ? S.today.list : []);   // 两个模块合在一起的整张题单（data/today.json）
   const modOf = (id) => (String(id).charAt(0) === 'm' ? 'math' : 'exam');          // 题号以 m 开头是数学，其余是 408
+  /* 卷名：真题是年份；王道八套卷的题号写 wd<卷>-<题>（wd2-47），q.json 和 index.json 的 year 写 wd<卷>，显示成“王道卷二”（2026-12-01 加） */
+  const yrName = (y) => { const m = /^wd([1-8])$/.exec(String(y)); return m ? '王道卷' + '一二三四五六七八'[m[1] - 1] : String(y); };
   const L = () => allL().filter((id) => modOf(id) === S.mod);                       // 当前模块的题单，下面所有“第几道/下一道/小结”都用它
   const rec = (id) => { const r = S.ans[id]; return r && r.date === today() ? r : null; };   // 只认今天点的
   const done = (id) => { const r = rec(id); return !!r && !!r.fin; };                        // 点了答案、也讲到了最后
@@ -78,7 +80,7 @@
     if (bar.dataset.k === k) return;
     bar.dataset.k = k; bar.className = 'bar bar-' + k;
     document.querySelectorAll('#barpick button').forEach((el) => el.classList.toggle('on', el.dataset.k === k));
-    if (S.P) onTime(S.P.pos);
+    if (S.P) { fitBar(); onTime(S.P.pos); }   // 换了样式，排不排得下要重量
   }
 
   /* ---------- 装一页讲解 ----------
@@ -144,7 +146,7 @@
       const ids = P.steps.map((s, i) => (secOf(s) === sid ? i : -1)).filter((i) => i >= 0);
       return `<div class="seg" data-sec="${sid}" data-first="${ids[0]}" style="--n:${ids.length}"><button class="nm">${esc(T('sec.' + sid))}</button><div class="cs">${ids.map(() => '<i></i>').join('')}</div></div>`;
     }).join('');
-    S.cells = [...document.querySelectorAll('#segs .cs i')]; S.curCell = -1;
+    S.cells = [...document.querySelectorAll('#segs .cs i')]; S.curCell = -1; S.barCur = -1; fitBar();
     const r = rec(id);
     S.me = r ? r.choice : null;
     S.gate = o.at == null && !r && !S.redo && !S.read ? (opts.length ? 'pick' : xin ? 'xin' : 'open') : null;   // 新讲法的题先问“我先做 / 直接讲”
@@ -275,6 +277,7 @@
     const cur = s ? S.secs.indexOf(secOf(s)) : -1;
     if (S.xdoc && i >= 0) S.xdoc.paint(i);   // 新讲法：讲稿长到这一段
     document.querySelectorAll('.seg').forEach((el, k) => { el.classList.toggle('on', k === cur); el.classList.toggle('past', k < cur); });
+    S.barCur = cur; paintNames();
     if (S.uLast >= 0 && S.prevI === S.uLast && i === S.uLast + 1) seenUnit();   // 从知识块的最后一步接着往下走了，也算看完
     S.prevI = i; S.end = false;
     $('#btnPrev').disabled = !!S.gate || i <= 0; $('#btnNext').disabled = !!S.gate || (i >= P.N - 1 && !P.busy && !hasNext() && !S.redo && !S.read);
@@ -375,9 +378,42 @@
   /* 左上角：题号，有题单时旁边小字“第几道/共几道” */
   function paintTag() {
     const m = S.def.meta, list = L(), k = list.indexOf(S.id);
-    $('#tag').innerHTML = esc(m.year + ' · ' + m.no) + (k >= 0 ? `<small class="pos">${k + 1}/${list.length}</small>` : '') + '<svg class="tgo" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';   // 小 ›：看得出点了能选题
+    $('#tag').innerHTML = esc(yrName(m.year) + ' · ' + m.no) + (k >= 0 ? `<small class="pos">${k + 1}/${list.length}</small>` : '') + '<svg class="tgo" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';   // 小 ›：看得出点了能选题
     const t = $('#tag'); t.classList.remove('tight'); if (t.scrollWidth > t.clientWidth + 1) t.classList.add('tight');   // 题号加进度放不下（数学的“1988 · 三(3)”）：缩小一档，免得把右边的“看书”图标挤出左栏
   }
+  /* 段多的进度条（新讲法常有十几段）：段名不换行，排不下就会叠在一起。先按原样排一遍量：段名互相碰到、或冲出进度条两头，就加 .crowd（shell.css） */
+  const nmBox = (el) => {   // 段名文字本身占的位置（按钮比字宽），扣掉正在挪的 --dx
+    const r = document.createRange(); r.selectNodeContents(el); const b = r.getBoundingClientRect(), d = parseFloat(getComputedStyle(el).translate) || 0;
+    return { left: b.left - d, right: b.right - d, width: b.width };
+  };
+  function fitBar() {
+    const bar = $('.bar'), segs = $('#segs'), nms = [...segs.querySelectorAll('.nm')];
+    bar.classList.remove('crowd');
+    let crowd = segs.scrollWidth > segs.clientWidth + 6;
+    if (!crowd && !bar.classList.contains('bar-b')) {   // 圆点式只显示当前段名，不用比
+      const t = segs.getBoundingClientRect(), bs = nms.map(nmBox).filter((b) => b.width > 0);   // 手机竖屏段名整个藏着，宽是 0
+      crowd = bs.some((b, k) => b.left < t.left - 6 || b.right > t.right + 6 || (bs[k + 1] && b.right + 4 > bs[k + 1].left));
+    }
+    bar.classList.toggle('crowd', crowd);
+    paintNames();
+  }
+  /* .crowd 时哪几段的段名留着：当前段一定留（贴边就往里挪），再从近到远，不碰已经留下的、不出界的也留着 */
+  function paintNames() {
+    const bar = $('.bar'), nms = [...document.querySelectorAll('#segs .nm')], cur = S.barCur == null ? -1 : S.barCur;
+    nms.forEach((el) => { el.style.removeProperty('--dx'); el.classList.remove('show'); });
+    if (!bar.classList.contains('crowd')) return;
+    const t = $('#segs').getBoundingClientRect(), kept = [], gap = 8;
+    const order = nms.map((_, k) => k).sort((a, b) => (a === cur ? -1 : b === cur ? 1 : Math.abs(a - cur) - Math.abs(b - cur) || a - b));
+    order.forEach((k) => {
+      const b = nmBox(nms[k]); if (!b.width) return;
+      let l = b.left, r = b.right;
+      if (k === cur) { const dx = Math.max(t.left - l, Math.min(0, t.right - r)); if (dx) nms[k].style.setProperty('--dx', dx + 'px'); l += dx; r += dx; }
+      else if (l < t.left || r > t.right || kept.some((o) => l < o[1] + gap && r + gap > o[0])) return;
+      kept.push([l, r]); nms[k].classList.add('show');
+    });
+  }
+  new ResizeObserver(() => { if (!S.P) return; fitBar(); onTime(S.P.pos); }).observe($('#track'));   // 转屏、问答面板开合，进度条变宽变窄：重量
+  if (document.fonts) document.fonts.addEventListener('loadingdone', () => { if (S.P) fitBar(); });   // 字体后到，段名宽度变了：重量
   function onTime(p) {
     const N = S.cells.length, tr = $('#track');
     for (let k = 0; k < N; k++) S.cells[k].style.setProperty('--p', Math.max(0, Math.min(1, p - k)));
@@ -483,7 +519,7 @@
   $('#btnNext').onclick = advance;
   $('#btnPrev').onclick = back;
   document.addEventListener('keydown', (e) => {
-    if (!S.P || S.gate || S.mock || overlay() || (e.target.closest && e.target.closest('textarea, input'))) return;   // 在反馈框里打字时、在补练里时、浮层开着时不翻步
+    if (!S.P || S.gate || S.mock || overlay() || (e.target.closest && e.target.closest('textarea, input, [contenteditable]'))) return;   // 在反馈框里打字时、在补练里时、浮层开着时不翻步
     if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); advance(); }
     else if (e.key === 'ArrowLeft' || e.key === 'PageUp') back();
     else if (e.key === 'r') S.P.replay();
@@ -612,7 +648,7 @@
     const all = pool();
     if (NV.lv === 1) {
       const ys = [...new Set(all.map(yearOf))].sort(byNo), cur = S.id && modOf(S.id) === S.mod ? yearOf(S.id) : null;
-      return `<div class="yrs">${ys.map((y) => `<button class="yr${y === cur ? ' on' : ''}" data-y="${esc(y)}"><b>${esc(y)}</b>${meter(all.filter((id) => yearOf(id) === y))}</button>`).join('')}</div>`;
+      return `<div class="yrs">${ys.map((y) => `<button class="yr${y === cur ? ' on' : ''}" data-y="${esc(y)}"><b>${esc(yrName(y))}</b>${meter(all.filter((id) => yearOf(id) === y))}</button>`).join('')}</div>`;
     }
     const inY = all.filter((id) => yearOf(id) === NV.year);
     /* 卷子这一层顶上：按题型 / 按题号 两档切换 */
@@ -629,7 +665,7 @@
   function nvHead() {
     $('#nvh').dataset.lv = NV.lv;
     const seg = [[1, esc(U('ui.mod.' + S.mod))]];
-    if (NV.lv >= 2) seg.push([2, `<b>${esc(NV.year)}</b>`]);
+    if (NV.lv >= 2) seg.push([2, `<b>${esc(yrName(NV.year))}</b>`]);
     if (NV.lv >= 3) seg.push([3, esc(U('ui.nav.' + NV.type))]);
     $('#nvTitle').innerHTML = seg.map(([lv, t], k) => (k ? '<i>›</i>' : '') + (lv === NV.lv ? `<span class="bc now">${t}</span>` : `<button class="bc" data-lv="${lv}">${t}</button>`)).join('');
   }
@@ -732,7 +768,7 @@
     };
     el.addEventListener('touchstart', (e) => {
       s = null;
-      if (e.touches.length !== 1 || !el.classList.contains('on') || e.target.closest('textarea, input, .own-drag')) return;
+      if (e.touches.length !== 1 || !el.classList.contains('on') || e.target.closest('textarea, input, [contenteditable], .own-drag')) return;
       if (window.visualViewport && visualViewport.scale > 1.01) return;   // 书页放大着：手指是在看图
       const t = e.touches[0]; s = { x: t.clientX, y: t.clientY, on: false, dead: false, d: 0, v: 0, lt: performance.now(), ld: 0 };
     }, { passive: true });
@@ -770,15 +806,15 @@
   document.addEventListener('pointerdown', (e) => { unpress(); const b = e.target.closest && e.target.closest('button:not(:disabled), .cell'); if (b) b.classList.add('press'); }, { passive: true });
   ['pointerup', 'pointercancel'].forEach((n) => document.addEventListener(n, unpress, { passive: true }));
   document.addEventListener('touchstart', () => {}, { passive: true });   // Safari 要有 touchstart 监听 :active 才会生效
-  /* 长按不弹系统菜单、不选中字（反馈的输入框除外）；Safari 的两指缩放整页也拦掉（书页自己能放大） */
-  document.addEventListener('contextmenu', (e) => { if (!(e.target.closest && e.target.closest('textarea, input'))) e.preventDefault(); });
-  document.addEventListener('selectstart', (e) => { if (!(e.target.closest && e.target.closest('textarea, input'))) e.preventDefault(); });
+  /* 长按不弹系统菜单、不选中字（反馈的输入框除外；问答输入框 2026-12-06 起是 contenteditable，为了长按能粘贴图片）；Safari 的两指缩放整页也拦掉（书页自己能放大） */
+  document.addEventListener('contextmenu', (e) => { if (!(e.target.closest && e.target.closest('textarea, input, [contenteditable]'))) e.preventDefault(); });
+  document.addEventListener('selectstart', (e) => { if (!(e.target.closest && e.target.closest('textarea, input, [contenteditable]'))) e.preventDefault(); });
   document.addEventListener('gesturestart', (e) => { if (!(e.target.closest && e.target.closest('.sheet'))) e.preventDefault(); });
   document.addEventListener('dragstart', (e) => { if (e.target.tagName === 'IMG') e.preventDefault(); });
   /* 软键盘弹出来时：面板的下沿抬到键盘上面（--kb = 键盘挡住的高度），竖屏时面板高度跟着收，输入框露在键盘上面 */
   function kbFit() {
     const vv = window.visualViewport, p = $('#fbp'); if (!vv) return;
-    const a = document.activeElement, typing = p.classList.contains('on') && a && p.contains(a) && /^(TEXTAREA|INPUT)$/.test(a.tagName);
+    const a = document.activeElement, typing = p.classList.contains('on') && a && p.contains(a) && (/^(TEXTAREA|INPUT)$/.test(a.tagName) || a.isContentEditable);
     const over = typing ? Math.max(0, Math.round(innerHeight - (vv.offsetTop + vv.height))) : 0;
     if (over) p.style.setProperty('--kb', over + 'px'); else p.style.removeProperty('--kb');
     p.classList.toggle('kbup', !!over);   // 键盘弹着：面板顶上的提示行、重讲列表先收起，给对话和输入框腾地方
@@ -793,7 +829,7 @@
      每 25 秒查一次 GET /feedback：有标了 done、还没看过的，气泡上出小点；面板顶上列出“重讲”，点了放（kit/redo.js），看过小点就消失。
      放重讲时右上角多一个 ×，点它或者放完再往下走，回到原讲解他发反馈的那一步。 */
   const fbp = $('#fbp');
-  const qTag = (id) => { const en = S.entries.find((x) => x.id === id); if (en) return en.year + ' · ' + en.no; const p = String(id).split('-'); return p[0] + ' · ' + p.slice(1).map((x) => +x || x).join('-'); };
+  const qTag = (id) => { const en = S.entries.find((x) => x.id === id); if (en) return yrName(en.year) + ' · ' + en.no; const p = String(id).split('-'); return yrName(p[0]) + ' · ' + p.slice(1).map((x) => +x || x).join('-'); };
   const fresh = (x) => !x.viewed && !S.fbSeen[x.file];
   function paintFb() {
     const rs = S.fb.filter((x) => x.status === 'done' && x.redo).reverse().slice(0, 6);
