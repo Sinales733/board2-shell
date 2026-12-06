@@ -63,7 +63,10 @@
      取景窗里一笔都没有就取最后一笔四周。白底、深色墨（白天那套颜色），最长边 ≤ 2000 像素、最多放大 3 倍，JPEG 0.85。
      App 里（B2Native.snap）：发 {k: 'snap', id, req, max: 2000} 给 App，App 用 PencilKit 按同样的规矩画好交回 Kit.draft.native.snap({req, ok, data, w, h, why})；旧 v2 笔迹不合进去。
      不在 App 里：用离屏 canvas 把 v2 矢量笔迹画出来（橡皮照样擦）。旧版 App（有 B2Native.ink、没有 snap）不能导出，Kit.draft.canSnap() 为假，问答面板不出按钮。
-     导出只读：不改笔迹、不改取景窗、不存盘。 */
+     导出只读：不改笔迹、不改取景窗、不存盘。
+     v14（2026-12-06，审查后小修）：App 的回复原样带回 id，req 和 id 都对上才认（页面重载后 req 重新数，晚到的旧回复不会把上一题的图配到这一题）；
+     req 从一个随机数起数，重载前后撞号的机会也很小。App 回 empty、但这道题有旧的 v2 网页笔迹（屏幕上垫底看得见的那些）时，改用离屏 canvas 把 v2 笔迹画出来交回；
+     App 有原生笔迹时仍然只出原生的，不合成。 */
 (function () {
   'use strict';
   const $ = (s) => document.querySelector(s);
@@ -829,7 +832,7 @@
   /* ---------- 导出成一张图（问答面板的“带上草稿纸”）：规矩见文件头 v13 ---------- */
   const SNAP_MAX = 2000, SNAP_PAD = 40, SNAP_BIG = 3000, SNAP_UP = 3, SNAP_WAIT = 20000;
   const canSnap = () => !(window.B2Native && window.B2Native.ink) || !!(NI() && window.B2Native.snap);
-  const snapWait = new Map(); let snapReq = 0;
+  const snapWait = new Map(); let snapReq = Math.floor(Math.random() * 1e6) * 1000;   // 随机起数：重载前后的 req 基本不会撞
   /* 只读地取一道题的 v2 草稿（和 load 一样两边取新的那份，但不动 D、不存盘） */
   async function readDoc(id) {
     const local = stored(LKEY + id, null); let srv = null;
@@ -876,7 +879,13 @@
     return new Promise((res) => {
       const req = ++snapReq;
       const t = setTimeout(() => { if (snapWait.delete(req)) res({ ok: false, why: 'error' }); }, SNAP_WAIT);
-      snapWait.set(req, (o) => { clearTimeout(t); res(o && o.ok && typeof o.data === 'string' ? { ok: true, data: o.data, w: +o.w || 0, h: +o.h || 0 } : { ok: false, why: o && o.why === 'empty' ? 'empty' : 'error' }); });
+      snapWait.set(req, { id, f: (o) => {
+        clearTimeout(t);
+        if (o && o.ok && typeof o.data === 'string') { res({ ok: true, data: o.data, w: +o.w || 0, h: +o.h || 0 }); return; }
+        /* 原生这边没有新笔迹：这道题要是有旧的 v2 网页笔迹（屏幕上垫底看得见），把它们画出来附上；也没有才算空 */
+        if (o && o.why === 'empty') { snapV2(id).then(res, () => res({ ok: false, why: 'error' })); return; }
+        res({ ok: false, why: 'error' });
+      } });
       tell({ k: 'snap', id, req, max: SNAP_MAX });
     });
   }
@@ -909,6 +918,6 @@
       /* App：画布上笔落下了（掌根先压在工具条上、笔后落下）：工具条上还没抬起的那一下作废 */
       penDown() { downEl = null; },
       /* App 交回导出的图：{req, ok, data, w, h} 或 {req, ok: false, why} */
-      snap(o) { const f = o && snapWait.get(o.req); if (f) { snapWait.delete(o.req); f(o); } },
+      snap(o) { const w = o && snapWait.get(o.req); if (w && o.id === w.id) { snapWait.delete(o.req); w.f(o); } },   // req 和 id 都对上才认
     } : null };
 })();

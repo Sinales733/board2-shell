@@ -13,7 +13,11 @@ except Exception:  # noqa: BLE001
 
 out = sys.argv[1]
 part = sys.argv[2] if len(sys.argv) > 2 else "all"
-has = lambda p: part in ("all", p)
+if part not in ("all", "main", "ink", "inkw"):
+    # 不认识的部分：一样都不查就会"全过"，所以直接报错
+    print(f"✗ check_selftest: 不认识的部分参数 {part!r}（只能是 all / main / ink / inkw）")
+    sys.exit(2)
+has =lambda p: part in ("all", p)
 bad = []
 
 
@@ -169,7 +173,10 @@ if has("inkw"):
 
 # 带上草稿纸（1.9，testSnap，ink 部分）：名单上每一步都要有、都要过
 SNAP_STEPS = ["button shown in this App (B2Native.snap)", "open ask panel (one tap on bubble)",
-              "empty draft: one tap shows the empty hint, no thumbnail", "open draft with ask panel open (one tap)",
+              "empty draft: one tap shows the empty hint, no thumbnail",
+              "old v2 strokes only: reopen ask panel (one tap on bubble)", "old v2 strokes only: one tap attaches them as an image (App had none)",
+              "old v2 image is not blank and sensible", "remove that thumbnail (one tap on its x)",
+              "open draft with ask panel open (one tap)",
               "write stroke 1", "write stroke 2", "write stroke 3", "draft open: one tap adds an uploaded thumbnail",
               "exported image is not blank", "exported image size is sensible", "uploaded bytes equal exported bytes",
               "export leaves strokes and view untouched", "close draft (one tap)",

@@ -117,6 +117,9 @@ class H(http.server.SimpleHTTPRequestHandler):
         if p == "/_resetdrafts":   # 测试用：草稿恢复成开头那份（2009-01 两条旧格式横线）
             DRAFTS.clear(); DRAFTS.update(json.loads(json.dumps(SEED_DRAFTS)))
             return self.reply({"ok": True})
+        if p == "/_nodrafts":   # 测试用：一份草稿都没有（连 2009-01 那两条旧横线也没有；testSnap 测"真空着"用）
+            DRAFTS.clear()
+            return self.reply({"ok": True})
         if p == "/_online":
             STATE["offline"] = False
             return self.reply({"offline": False})

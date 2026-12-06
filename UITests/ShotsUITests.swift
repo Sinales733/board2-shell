@@ -753,11 +753,13 @@ final class ShotsUITests: XCTestCase {
 
     // MARK: - 带上草稿纸（1.9）：真实触摸写几笔 → 问答面板里点"带上草稿纸" → 缩略图出现、图不是空白、尺寸对得上
 
-    /// 横屏一遍：空草稿纸点一下出提示、不加图；草稿纸开着写 3 笔、点一下 → 缩略图传好、图里有字、尺寸和笔迹范围对得上、
+    /// 横屏一遍：空草稿纸（没有新笔迹、电脑上也没有旧 v2 笔迹）点一下出提示、不加图；
+    /// 电脑上放回 2009-01 那两条旧 v2 横线、重开 App，点一下 → App 回 empty、网页改把旧 v2 笔迹画成图附上（横线是横的：宽 > 高），再点它的 × 去掉；
+    /// 草稿纸开着写 3 笔、点一下 → 缩略图传好、图里有字、尺寸和笔迹范围对得上、
     /// 传到电脑的字节数和 App 导出的一样、笔迹和取景窗没被动过；收起草稿纸再点一下（走本机存的那份）→ 第二张，和第一张一样大。
     /// 每个点击只点一次、不重试。结果写 snaptest.json（ci/check_selftest.py 按名单核对），截图 snap-*.png，导出的图 snaptest-landscape.snap-<n>.jpg。
     func testSnap() {
-        _ = http("_online"); _ = http("_resetdrafts")
+        _ = http("_online"); _ = http("_nodrafts")
         let o = "landscape", ori = UIDeviceOrientation.landscapeLeft, name = "snaptest-" + o
         let app = XCUIApplication()
         let readyURL = outDir.appendingPathComponent(name + ".ready"), stateURL = outDir.appendingPathComponent(name + ".state.json")
@@ -772,7 +774,8 @@ final class ShotsUITests: XCTestCase {
             XCUIDevice.shared.orientation = ori
             for u in [readyURL, stateURL, cmdURL] { try? FileManager.default.removeItem(at: u) }
             app.launchEnvironment = ["B2_OUT": outDir.path, "B2_NAME": name]
-            app.launchArguments = ["-b2shot", "inktest", "-b2theme", "night", "-b2q", "2009-01", "-b2server", server]
+            // -b2askprobe：只在这个测试里让探针带问答面板那一段（testInk / 窗口模式不带）
+            app.launchArguments = ["-b2shot", "inktest", "-b2theme", "night", "-b2q", "2009-01", "-b2server", server, "-b2askprobe", "1"]
             app.launch()
             XCUIDevice.shared.orientation = ori
             let deadline = Date().addingTimeInterval(45)
@@ -841,7 +844,7 @@ final class ShotsUITests: XCTestCase {
         settle(0.8)
         step("open ask panel (one tap on bubble)", tb && fbOn, "tapped=\(tb) on=\(fbOn)")
 
-        // ---- 空草稿纸：点一下 → 提示草稿纸是空的、不加图（垫底的旧 v2 笔迹不算） ----
+        // ---- 空草稿纸（电脑上也没有旧 v2 笔迹）：点一下 → 提示草稿纸是空的、不加图 ----
         let n0 = lastSnap()["n"] as? Int ?? 0
         let t0 = Int(Date().timeIntervalSince1970 * 1000)
         let te = tapRect(ask()["snap"] as? [Double])
@@ -852,6 +855,32 @@ final class ShotsUITests: XCTestCase {
         step("empty draft: one tap shows the empty hint, no thumbnail",
              te && gotEmpty && (ls0["why"] as? String) == "empty" && toastOK && ims().isEmpty && !emptyText.isEmpty,
              "tapped=\(te) why=\(ls0["why"] ?? "nil") toast='\(emptyText)' seen=\(toastOK) toasts=\(ask()["toasts"] ?? "nil") thumbs=\(ims().count) v2=\(web()["v2"] ?? "nil") (screenshot snap-empty-\(o).png)")
+
+        // ---- 只有旧 v2 笔迹（App 没有新笔迹）：电脑上放回那两条旧横线、重开 App，点一下 → App 回 empty，网页把旧笔迹画成图附上 ----
+        _ = http("_resetdrafts")
+        app.terminate(); launch()
+        let tb2 = tapRect(ask()["bubble"] as? [Double])
+        let fbOn2 = until(3) { ((web()["fb"] as? [String: Any])?["on"] as? Bool) == true }
+        settle(0.8)
+        step("old v2 strokes only: reopen ask panel (one tap on bubble)", tb2 && fbOn2, "tapped=\(tb2) on=\(fbOn2)")
+        let nv = lastSnap()["n"] as? Int ?? 0
+        let imgsV0 = ((try? JSONSerialization.jsonObject(with: Data(http("_imgs").utf8)) as? [[String: Any]]) ?? []).count
+        let tv = tapRect(ask()["snap"] as? [Double])
+        let upV = until(15) { let x = ims(); return x.count == 1 && (x[0]["st"] as? String) == "ok" && ((x[0]["probe"] as? [String: Any])?["w"] as? Int ?? 0) > 0 }
+        settle(0.5)
+        shotPNG("snap-thumb-v2-\(o).png")
+        let lsV = lastSnap(), prV = (ims().first ?? [:])["probe"] as? [String: Any] ?? [:]
+        let upVn = ((try? JSONSerialization.jsonObject(with: Data(http("_imgs").utf8)) as? [[String: Any]]) ?? []).count - imgsV0
+        step("old v2 strokes only: one tap attaches them as an image (App had none)",
+             tv && upV && (lsV["n"] as? Int ?? 0) == nv + 1 && (lsV["why"] as? String) == "empty" && upVn == 1,
+             "tapped=\(tv) uploaded=\(upV) native snap=\(lsV.filter { $0.key != "rect" }) server got \(upVn) new (screenshot snap-thumb-v2-\(o).png)")
+        let wV = prV["w"] as? Int ?? 0, hV = prV["h"] as? Int ?? 0, nwV = prV["nonWhite"] as? Double ?? 0
+        step("old v2 image is not blank and sensible", nwV > 0.003 && nwV < 0.5 && max(wV, hV) <= 2000 && min(wV, hV) >= 100 && wV > hV,
+             "page measured \(wV)x\(hV) nonWhite=\(String(format: "%.4f", nwV))")
+        let tx = tapRect(ask()["thumbX"] as? [Double])
+        let gone = until(3) { ims().isEmpty }
+        settle(0.5)
+        step("remove that thumbnail (one tap on its x)", tx && gone, "tapped=\(tx) thumbs=\(ims().count)")
 
         // ---- 打开草稿纸（问答面板开着），手指写 3 笔 ----
         let tg = tapToggle()

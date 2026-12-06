@@ -19,6 +19,9 @@ enum ShotMode {
     static var step: String? { d.string(forKey: "b2at") }
     /// 不读不写 iPad 上存的内容（拍"连不上"那一张时用）
     static var noCache: Bool { d.bool(forKey: "b2nocache") }
+    /// 自检探针里加问答面板那一段（附图、提示、"带上草稿纸"按钮；要在整个页面上挂一个 MutationObserver 记提示）。
+    /// 只有 testSnap 带这个参数，testInk / 窗口模式不挂，免得多出来的监听影响它们的时序。
+    static var askProbe: Bool { d.bool(forKey: "b2askprobe") }
 
     /// 自检结果、"可以拍了"的记号，写在 App 的 Documents 里，CI 用 simctl get_app_container 去读。
     static var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }

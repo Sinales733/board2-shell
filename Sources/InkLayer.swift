@@ -741,12 +741,13 @@ final class InkLayer: NSObject {
 
     // MARK: - 导出成图（1.9：问答面板的"带上草稿纸"）
 
-    /// 网页发 {k: 'snap', id, req, max}，交回 Kit.draft.native.snap({req, ok: true, data: 'data:image/jpeg;base64,…', w, h})，
-    /// 失败 {req, ok: false, why: 'empty' | 'error'}。只读：不改画布、不改取景窗、不存盘、不碰网页的旧 v2 笔迹（旧稿不合进图里）。
+    /// 网页发 {k: 'snap', id, req, max}，交回 Kit.draft.native.snap({req, id, ok: true, data: 'data:image/jpeg;base64,…', w, h})，
+    /// 失败 {req, id, ok: false, why: 'empty' | 'error'}。id 原样带回：页面重载后 req 从头数，网页要 req 和 id 都对上才认（晚到的旧回复不会配到新请求上）。只读：不改画布、不改取景窗、不存盘、不碰网页的旧 v2 笔迹（旧稿不合进图里）。
     /// 取哪块：全部新笔迹的包围盒四周各留 40；包围盒（留边后）最长边超过 3000 时（无限画布写得很散，缩到 2000 像素字就看不清了），
     /// 改取取景窗里看得见的那几笔的包围盒（四周留 40、不超出取景窗）；取景窗里一笔都没有就取最后一笔四周。
     /// 取景窗：这道题的草稿纸开着就是现在看到的那块；收着用这道题存的取景窗（下次打开时摆的就是它），没存过按原点 100%。
-    /// 浅色外观下 PKDrawing.image(from:scale:) 画（墨是深色的），铺白底；最长边 ≤ max、最多放大 3 倍；JPEG 0.85。
+    /// 浅色外观下 PKDrawing.image(from:scale:) 画（墨是深色的），铺白底；最长边 ≤ max（网页给的 max 夹在 200–2500）、最多放大 3 倍；
+    /// 出图用标准色域（preferredRange = .standard，不出广色域 / HDR 的图）；JPEG 0.85。
     /// 画和编码在后台队列（WWDC19 Introducing PencilKit：PKDrawing 是值类型，可以在后台队列出图，performAsCurrent 选浅色 / 深色）。
     private static let snapPad: CGFloat = 40, snapBig: CGFloat = 3000, snapUp: CGFloat = 3
     private let snapQueue = DispatchQueue(label: "board2.ink.snap", qos: .userInitiated)
@@ -756,18 +757,19 @@ final class InkLayer: NSObject {
 
     private func snap(_ body: [String: Any], since: TimeInterval) {
         let req: Any = body["req"] ?? NSNull()
-        guard let sid = body["id"] as? String, !sid.isEmpty else { snapReply(req, ["ok": false, "why": "error"], info: ["note": "no id"]); return }
+        let rid: Any = body["id"] ?? NSNull()
+        guard let sid = body["id"] as? String, !sid.isEmpty else { snapReply(req, rid, ["ok": false, "why": "error"], info: ["note": "no id"]); return }
         // 刚抬笔、这一笔还没交到画布上：等它（最多 300 毫秒），图里要有这一笔
         if pendingStroke && sid == id && ProcessInfo.processInfo.systemUptime - pendingSince < 0.3 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in self?.snap(body, since: since) }
             return
         }
-        let maxPx = CGFloat(min(max((body["max"] as? Double) ?? 2000, 200), 4000))
+        let maxPx = CGFloat(min(max((body["max"] as? Double) ?? 2000, 200), 2500))
         let size = canvas.bounds.size
         if sid == id && loaded {
             let z = canvas.zoomScale, off = canvas.contentOffset
             let vis = CGRect(x: off.x / z, y: off.y / z, width: size.width / z, height: size.height / z)
-            snapRender(canvas.drawing, visible: vis, maxPx: maxPx, req: req, since: since, mode: "open")
+            snapRender(canvas.drawing, visible: vis, maxPx: maxPx, req: req, id: sid, since: since, mode: "open")
             return
         }
         // 草稿纸收着（或这道题还在读盘）：读本机存的那份（本机没有就只读地看一眼电脑上的 pk_ 那份），不写任何东西
@@ -777,7 +779,7 @@ final class InkLayer: NSObject {
             var d = local?.drawing ?? PKDrawing()
             if let p = partial, !p.strokes.isEmpty { d = InkStore.merge(d, p) }
             let vis = InkLayer.visibleRect(local?.view, size: size)
-            self.snapRender(d, visible: vis, maxPx: maxPx, req: req, since: since, mode: from)
+            self.snapRender(d, visible: vis, maxPx: maxPx, req: req, id: sid, since: since, mode: from)
         }
     }
 
@@ -791,28 +793,37 @@ final class InkLayer: NSObject {
         return CGRect(x: o, y: o, width: size.width, height: size.height)
     }
 
-    /// 取哪块（画布内容坐标）；没有笔迹返回 nil
+    /// 能用来出图的矩形：非空、宽高大于 0、四个数都是有限数
+    static func usable(_ r: CGRect) -> Bool {
+        !r.isNull && !r.isEmpty && !r.isInfinite && r.minX.isFinite && r.minY.isFinite && r.width.isFinite && r.height.isFinite
+    }
+
+    /// 取哪块（画布内容坐标）；没有笔迹、或算出来的是空矩形，返回 nil（网页那头按 empty 处理）
     static func snapRect(_ d: PKDrawing, visible vis: CGRect) -> CGRect? {
         let all = d.bounds
-        guard let last = d.strokes.last, !all.isNull, !all.isEmpty, all.width.isFinite, all.height.isFinite else { return nil }
+        guard let last = d.strokes.last, usable(all) else { return nil }
         let r = all.insetBy(dx: -snapPad, dy: -snapPad)
         if max(r.width, r.height) <= snapBig { return r }
         let seen = d.strokes.map { $0.renderBounds }.filter { !$0.isNull && $0.intersects(vis) }
         if !seen.isEmpty {
             let b = seen.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -snapPad, dy: -snapPad).intersection(vis)
-            if !b.isNull && !b.isEmpty { return b }
+            if usable(b) { return b }
         }
-        return last.renderBounds.insetBy(dx: -snapPad, dy: -snapPad)
+        let lb = last.renderBounds
+        guard usable(lb) else { return nil }
+        let r2 = lb.insetBy(dx: -snapPad, dy: -snapPad)
+        return usable(r2) ? r2 : nil
     }
 
-    private func snapRender(_ d: PKDrawing, visible vis: CGRect, maxPx: CGFloat, req: Any, since: TimeInterval, mode: String) {
+    private func snapRender(_ d: PKDrawing, visible vis: CGRect, maxPx: CGFloat, req: Any, id sid: String, since: TimeInterval, mode: String) {
         guard let rect = InkLayer.snapRect(d, visible: vis) else {
-            snapReply(req, ["ok": false, "why": "empty"], info: ["mode": mode, "strokes": d.strokes.count, "ms": Int((ProcessInfo.processInfo.systemUptime - since) * 1000)])
+            snapReply(req, sid, ["ok": false, "why": "empty"], info: ["mode": mode, "strokes": d.strokes.count, "ms": Int((ProcessInfo.processInfo.systemUptime - since) * 1000)])
             return
         }
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1
         fmt.opaque = true
+        fmt.preferredRange = .standard
         let test = ShotMode.isOn
         let n = d.strokes.count
         snapQueue.async { [weak self] in
@@ -835,8 +846,8 @@ final class InkLayer: NSObject {
             }
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                guard let jpg = jpg, drew else { self.snapReply(req, ["ok": false, "why": "error"], info: info); return }
-                self.snapReply(req, ["ok": true, "data": "data:image/jpeg;base64," + jpg.base64EncodedString(), "w": w, "h": h], info: info)
+                guard let jpg = jpg, drew else { self.snapReply(req, sid, ["ok": false, "why": "error"], info: info); return }
+                self.snapReply(req, sid, ["ok": true, "data": "data:image/jpeg;base64," + jpg.base64EncodedString(), "w": w, "h": h], info: info)
             }
         }
     }
@@ -854,9 +865,10 @@ final class InkLayer: NSObject {
         return Double(dark) / Double(max(1, w * h))
     }
 
-    private func snapReply(_ req: Any, _ result: [String: Any], info: [String: Any]) {
+    private func snapReply(_ req: Any, _ id: Any, _ result: [String: Any], info: [String: Any]) {
         var o = result
         o["req"] = req
+        o["id"] = id
         var meta = info
         let jpg = meta.removeValue(forKey: "jpg") as? Data
         snapCount += 1

@@ -351,7 +351,7 @@
     text = String(text || '').trim(); const id = S.id; if (!id) return;
     const mine = o.imgs === undefined;   // 用输入区里的图（重发时带原来那一问的图）
     if (!text) { if (mine && IM.length) { toast(U('ui.ask.imgNeedText')); ta.focus(); } return; }   // 只有图没有字：要先写一句
-    if (mine && IM.some((m) => m.st !== 'ok')) return;   // 还有没传好的图（发送键这时是灰的）
+    if (mine && (snapping || IM.some((m) => m.st !== 'ok'))) return;   // 还有没传好的图、草稿纸还在导出（发送键这时是灰的）
     const imgs = mine ? IM.map((m) => m.name) : (o.imgs || []);
     const P = S.P, i = P ? P.index : -1, s = P && i >= 0 ? P.steps[i] : null;
     let step = i, stepKey = s ? s.id : null;
@@ -446,7 +446,7 @@
     $('#akImg').classList.toggle('full', IM.length >= IMAX);
     const sb = $('#akSnap');
     if (sb) { sb.classList.toggle('full', IM.length >= IMAX); sb.classList.toggle('busy', !!snapping); sb.setAttribute('aria-busy', String(!!snapping)); }
-    $('#fbSend').disabled = IM.some((m) => m.st !== 'ok');
+    $('#fbSend').disabled = !!snapping || IM.some((m) => m.st !== 'ok');   // 草稿纸导出还没回来也灰着：不然那张图会落到下一问上
   }
   imgBox.addEventListener('click', (e) => {
     const el = e.target.closest('.akim'); if (!el) return;
@@ -456,7 +456,7 @@
   });
   $('#akImg').onclick = () => { if (IM.length >= IMAX) { toast(imgMax()); return; } fileIn.value = ''; fileIn.click(); };   // 不加 capture：iPad 上弹“照片图库 / 拍照 / 选取文件”
   /* 带上草稿纸（2026-12-06，配 kit/draft.js v13、App 1.9）：图片按钮右边。点一下把这道题的草稿纸导出成一张图（Kit.draft.snap），走上面同一套上传，算在 3 张以内。
-     草稿纸空着：不加图，提示 ui.ask.snapEmpty；导出失败：提示 ui.ask.snapFail。导出期间按钮转圈、再点不算。
+     草稿纸空着：不加图，提示 ui.ask.snapEmpty；导出失败：提示 ui.ask.snapFail。导出期间按钮转圈、再点不算，发送键灰着（v11）。
      旧版 App（有原生笔迹、不会导出）不出这个按钮（Kit.draft.canSnap()；draft.js 在本文件之后载入，所以这里直接看 B2Native） */
   const snapBtn = $('#akSnap'); let snapping = false;
   const canSnap = () => !(window.B2Native && window.B2Native.ink) || !!window.B2Native.snap;
