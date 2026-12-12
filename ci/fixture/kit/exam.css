@@ -24,7 +24,10 @@
      底栏和答题卡排在草稿纸（45）上面：底栏 46、答题卡 47（纸开着也看得见、点得到；draft.js v23 把它们报进让出区）。
    v10（2026-12-12，验收改）：层级改回纸在上面：纸开着时纸盖住底栏和答题卡、点不到（和改前一样，写字时掌根碰不到"下一题"）。
      面板外 .esscrim 7、底栏 8（在 .esscrim 上面，开着答题卡也能点上一题 / 下一题）、答题卡 9，都在画面上的小钮（.fbx .ic 6）上面、草稿纸（45）和侧栏遮罩（40）下面。
-     纸打开时答题卡收起、纸开着时不升起（kit/exam.js v13）。draft.js 回到 v22。 */
+     纸打开时答题卡收起、纸开着时不升起（kit/exam.js v13）。draft.js 回到 v22。
+   v11（2026-12-12，长草稿分块交卷，kit/exam.js v14）：圈选浮层的长纸模式 .exmin.tl——切好的块（.exmts 里一张张 img，按比例摆）从上到下排开，
+     块之间露出底色当分隔；上面一行 #exMkTl（.exmtl，样子同 .exmlong）。整理遮罩里切块时多出的一行 #exSnapT（.exsnapt）。
+     白天当前题号 .exn.cur 的字从 --acc（对比约 3.7）换成压暗的 #8a4426（≥4.5，边框仍是 --acc；圈过的 .mk 照旧用 --ink）；删掉没人用的 .exsub。 */
 .erail, .eview, .ecard, .ebar { display: none; }
 .app.exam .rail > :not(.erail) { display: none !important; }
 .app.exam .erail { display: flex; flex-direction: column; gap: 14px; flex: 1; min-height: 0; visibility: visible; }
@@ -109,10 +112,9 @@
 .exn { flex: none; width: 56px; height: 56px; padding: 0; border-radius: 12px; border: 1.5px solid var(--line2); font: 600 17px var(--mono); color: var(--muted); transition: background var(--t-mid), color var(--t-mid), border-color var(--t-mid), transform var(--m-fast); }
 .exn.done { background: var(--surface2); border-color: var(--surface2); color: var(--ink); }
 .exn.cur { border-color: var(--acc); color: var(--acc); box-shadow: 0 0 0 2px var(--acc-soft); }
+html[data-theme=day] .exn.cur:not(.mk) { color: #8a4426; }   /* v11：白天字压暗到对比 ≥4.5（--acc 压暗 25%） */
 .exn:active { transform: scale(.92); }
 .exgap { flex: 0 0 100%; height: 8px; }   /* 选择题和主观题之间：换一行再空一段（加上 gap 10 共 28） */
-.exsub { flex: none; min-height: 48px; padding: 0 20px; border-radius: 24px; background: var(--acc); color: var(--on-acc); font: 700 17px var(--sans); transition: transform var(--m-fast); }
-.exsub:active { transform: scale(.95); }
 
 /* 交卷前确认 */
 .exsure { position: fixed; inset: 0; z-index: 60; display: none; place-items: center; background: color-mix(in srgb, var(--bg) 72%, transparent); }
@@ -237,6 +239,14 @@ html[data-theme=day] .exmin img, html[data-theme=day] .exthumb img, html[data-th
 .exmlong[hidden] { display: none; }
 .exmark.long .exmpg { cursor: default; }
 .exmark.long #exMkClr { display: none; }
+
+/* v11：长纸圈选——块从上到下排开，块之间露出底色；整理遮罩切块时的一行 */
+.exmin.tl > #exMkImg { display: none; }
+.exmts { position: absolute; inset: 0; pointer-events: none; }
+.exmts img { position: absolute; display: block; border-radius: 6px; }
+.exmtl[hidden] { display: none; }
+.exsnapt { max-width: 22em; font-size: 15px !important; line-height: 1.5; color: var(--ink2) !important; text-align: center; }
+.exsnapt[hidden] { display: none; }
 
 /* v3：整理遮罩的取消 */
 #exSnapX { margin-top: 6px; min-height: 44px; padding: 0 22px; border-radius: 14px; border: 1.5px solid var(--line2); font-size: 16px; color: var(--ink2); background: var(--bg); }

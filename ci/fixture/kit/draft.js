@@ -120,6 +120,20 @@
        推出去以后落笔：等笔停 800ms 再推回。推出去以后 App 报来的取景窗既不是推到的也不是原来的（他自己挪了纸）：不推回。换纸 / 收纸前先推回。
        一次只推一个（上一次没收尾不叠推），推到的取景窗不进网页的 V（工具条缩放数字不闪、什么记录里都不存它），下一次推的"原来的取景窗"不会拿推过的。
        localStorage b2inkNudge = '0' 关掉（真机对比用）。
+   v23（2026-12-12，长草稿分块交卷；方案 .claude/tmp/snapbig/design.md 第 5 节，网页 ↔ App 约定 snapbig/contract.md）：
+     1 snap(key, {max, rect, scale})：给了纸面范围 rect = [x0, y0, x1, y1] 就"按范围导出"：不走"超过 3000 只取看得见的那块"，
+       缩放 s = scale（夹在 0.25–3），没给按 min(max / 最长边, 3)，最长边 × s 超过 max 再按上限缩；回 box = rect、part = false、scale = s；
+       rect 里一笔都没有回 {ok: false, why: 'empty'}；rect 不合格回 why: 'error'。浏览器在 snapV2 里自己画；App 只在 B2Native.snapRect === true（1.10 起）时转发，
+       旧 App（1.9，没有 snapRect）不发 rect、直接回 why: 'error'（1.9 会忽略 rect 照老规矩导，图的范围就不对了）。
+       浏览器、1.10 的回复（不管给没给 rect）多带 bounds（这页笔迹的范围），1.10 的还带 box / part / scale（contract.md 第 4 节）；1.9 的回复照旧只有 {ok, data, w, h}。
+     2 snapTiles(key, {bounds, rect, tileW: 2000, tileH: 1400, overlap: 120, px: 2500, maxTiles: 16})：长纸切块。只在"精确后端"（tileable()：浏览器，或带 snapRect 的 App）能做，
+       别的回 {ok: false, why: 'error'}。范围 = rect（圈的那块）或这页笔迹范围四周留 40；横块 2000×1400 和竖块 1400×2000 哪个块数少用哪个（一样多按屏幕横竖）；
+       每个方向均匀摆开、首尾贴边、相邻至少重叠 120；块数超过 16 把块等比放大到装得下（squeezed）。每块按 px / 块的长边（1.25 像素 / 纸面单位）导出，
+       空格子（rect 里没有笔迹）丢掉，剩下的从上到下、从左到右编号 1…n；总览 = 整个范围（最长边 px）。有一块导不出整个回 error（exam.js 退回一张图的老做法）。
+       回 {ok: true, over: {data, w, h, box}, tiles: [{i, data, w, h, box}], exact: true, mode: 'v2' | 'rect', squeezed, bounds, region}。
+       App 里这页只有旧 v2 笔迹（App 报空、bounds 是 null）时整页按浏览器的办法画。
+     3 longOf(bounds)：笔迹范围四周留 40 后最长边超过 2000 = 长纸（要分块；2.2 节看得清的线）。tileGrid(范围, o) 只算块（测试用）。
+     4 B2Native.ghostFix === true（App 1.10 自己换画布去残影）：v22 的推缩放（retile）不再做；没有这个标记照旧推。
 */
 (function () {
   'use strict';
@@ -1150,6 +1164,14 @@
   /* ---------- 导出成一张图（问答面板的“带上草稿纸”）：规矩见文件头 v13 ---------- */
   const SNAP_MAX0 = 2000, SNAP_PAD = 40, SNAP_BIG = 3000, SNAP_UP = 3, SNAP_WAIT = 20000;
   const canSnap = () => !(window.B2Native && window.B2Native.ink) || !!(NI() && window.B2Native.snap);
+  /* v23：App 1.10 的两个能力标记（contract.md 第 1 节，严格等于 true；没有这个键 = 旧版 App） */
+  const rectApp = () => NI() && !!window.B2Native.snap && window.B2Native.snapRect === true;
+  function ghostFix() { return NI() && window.B2Native.ghostFix === true; }
+  /* 精确后端：浏览器（snapV2 自己画）或带 snapRect 的 App——能按纸面范围导出、知道图的确切范围，长纸才能分块 */
+  const tileable = () => canSnap() && (!NI() || rectApp());
+  /* 纸面范围 [x0, y0, x1, y1]：四个有限数、x1 > x0、y1 > y0 */
+  const okRect = (r) => Array.isArray(r) && r.length === 4 && r.every((v) => typeof v === 'number' && isFinite(v)) && r[2] > r[0] && r[3] > r[1];
+  const r2 = (v) => Math.round(v * 100) / 100;
   const snapWait = new Map(); let snapReq = Math.floor(Math.random() * 1e6) * 1000;   // 随机起数：重载前后的 req 基本不会撞
   /* 只读地取一道题的 v2 草稿（和 load 一样两边取新的那份，但不动 D、不存盘） */
   async function readDoc(id) {
@@ -1165,14 +1187,19 @@
   }
   const boxOf = (bs) => bs.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])], [Infinity, Infinity, -Infinity, -Infinity]);
   const pad = (b, k) => [b[0] - k, b[1] - k, b[2] + k, b[3] + k];
-  async function snapV2(id, max) {
+  /* 浏览器导出：v2 笔迹画到离屏 canvas。rect（v23）：按这个纸面范围导出（规矩见头注释 v23 第 1 条）；doc0：snapTiles 一次读好传进来，不每块都去电脑取 */
+  async function snapV2(id, max, rect, scale, doc0) {
     const SNAP_MAX = max || SNAP_MAX0;
-    const doc = D.id === id && D.doc && !D.doc.ph ? D.doc : await readDoc(id);
+    const doc = doc0 || (D.id === id && D.doc && !D.doc.ph ? D.doc : await readDoc(id));
     const ss = doc.s.slice(); if (D.id === id && D.cur && D.cur.st && D.cur.st.p.length && !ss.includes(D.cur.st)) ss.push(D.cur.st);
     const ink = ss.filter((x) => !x.e);
-    if (!ink.length) return { ok: false, why: 'empty' };
+    if (!ink.length) return { ok: false, why: 'empty', bounds: null };
+    const bounds = boxOf(ink.map(bbox)).map(r2);
     let r = pad(boxOf(ink.map(bbox)), SNAP_PAD), part = false;
-    if (Math.max(r[2] - r[0], r[3] - r[1]) > SNAP_BIG) {
+    if (rect) {   // v23：按范围导出。有没有笔迹按每一笔的外框（含笔宽）和 rect 相不相交（同 contract.md 3.1）
+      r = rect.slice();
+      if (!ink.some((st) => { const b = bbox(st); return b[2] > r[0] && b[0] < r[2] && b[3] > r[1] && b[1] < r[3]; })) return { ok: false, why: 'empty', bounds };
+    } else if (Math.max(r[2] - r[0], r[3] - r[1]) > SNAP_BIG) {
       part = true;   // v17：只取了一部分（exam.js 交整张、提示他）
       /* 太大：取现在看到的那块（收着时用这道题存的取景窗）和笔迹相交的地方 */
       const W = innerWidth, H = innerHeight;
@@ -1184,7 +1211,9 @@
       const b = seen.length ? pad(boxOf(seen), SNAP_PAD) : null;
       r = b ? [Math.max(vis[0], b[0]), Math.max(vis[1], b[1]), Math.min(vis[2], b[2]), Math.min(vis[3], b[3])] : pad(bbox(ink[ink.length - 1]), SNAP_PAD);
     }
-    const w0 = r[2] - r[0], h0 = r[3] - r[1], s = Math.min(SNAP_MAX / Math.max(w0, h0), SNAP_UP);
+    const w0 = r[2] - r[0], h0 = r[3] - r[1], L = Math.max(w0, h0);
+    let s = rect && scale > 0 && isFinite(scale) ? Math.max(0.25, Math.min(3, scale)) : Math.min(SNAP_MAX / L, SNAP_UP);   // v23：给了 scale（只在按范围时用）夹在 0.25–3
+    if (L * s > SNAP_MAX) s = SNAP_MAX / L;   // 最长边超过上限：按上限缩
     const w = Math.max(1, Math.min(SNAP_MAX, Math.round(w0 * s))), h = Math.max(1, Math.min(SNAP_MAX, Math.round(h0 * s)));
     const layer = document.createElement('canvas'); layer.width = w; layer.height = h;
     const g = { c: layer.getContext('2d'), x: -r[0] * s, y: -r[1] * s, z: s, r: 1, pal: PAL.day };   // 橡皮在这张透明层上擦，擦不到白底
@@ -1193,24 +1222,85 @@
     const o = out.getContext('2d'); o.fillStyle = '#fff'; o.fillRect(0, 0, w, h); o.drawImage(layer, 0, 0);
     const data = out.toDataURL('image/jpeg', 0.85); layer.width = layer.height = out.width = out.height = 0;
     if (!/^data:image\/jpeg;base64,/.test(data)) return { ok: false, why: 'error' };
-    return { ok: true, data, w, h, box: r.map((v) => Math.round(v * 100) / 100), part };
+    return { ok: true, data, w, h, box: rect ? rect.slice() : r.map(r2), part, bounds, scale: s };
   }
   function snap(key, o) {
     const id = typeof key === 'string' && key ? key : keyNow(), mx = o && +o.max > 0 ? Math.max(200, Math.min(2500, Math.round(+o.max))) : SNAP_MAX0;
-    if (!canSnap()) return Promise.resolve({ ok: false, why: 'error' });
-    if (!NI()) return snapV2(id, mx).catch(() => ({ ok: false, why: 'error' }));
+    const rect = o && o.rect != null ? o.rect : null, sc = o && +o.scale > 0 && isFinite(+o.scale) ? +o.scale : null;   // v23：按范围导出
+    if (!canSnap() || (rect && !okRect(rect))) return Promise.resolve({ ok: false, why: 'error' });
+    if (!NI()) return snapV2(id, mx, rect, sc).catch(() => ({ ok: false, why: 'error' }));
+    if (rect && !rectApp()) return Promise.resolve({ ok: false, why: 'error' });   // v23：旧 App 不认 rect（会照老规矩导、图的范围对不上），不发
     return new Promise((res) => {
       const req = ++snapReq;
       const t = setTimeout(() => { if (snapWait.delete(req)) res({ ok: false, why: 'error' }); }, SNAP_WAIT);
       snapWait.set(req, { id, f: (o) => {
         clearTimeout(t);
-        if (o && o.ok && typeof o.data === 'string') { res({ ok: true, data: o.data, w: +o.w || 0, h: +o.h || 0 }); return; }
-        /* 原生这边没有新笔迹：这道题要是有旧的 v2 网页笔迹（屏幕上垫底看得见），把它们画出来附上；也没有才算空 */
-        if (o && o.why === 'empty') { snapV2(id, mx).then(res, () => res({ ok: false, why: 'error' })); return; }
+        const v110 = !!o && 'bounds' in o;   // v23：1.10 起每个回复都带 bounds（contract.md 第 6 节末）
+        if (o && o.ok && typeof o.data === 'string') {
+          const out = { ok: true, data: o.data, w: +o.w || 0, h: +o.h || 0 };
+          if (v110) { out.box = okB(o.box); out.bounds = okB(o.bounds); out.part = o.part === true; if (+o.scale > 0) out.scale = +o.scale; }
+          if (rect && !(out.box && out.box.every((v, k) => Math.abs(v - rect[k]) < 0.01))) { res({ ok: false, why: 'error' }); return; }   // 按范围导出却没回对的 box：范围不知道，按导不出
+          res(out); return;
+        }
+        /* 原生这边没有新笔迹：这道题要是有旧的 v2 网页笔迹（屏幕上垫底看得见），把它们画出来附上；也没有才算空。
+           v23 按范围导出：App 的图里不含 v2 笔迹（contract.md 3.3），这页有新笔迹（bounds 不是 null）就只认 App 的；这页根本没有新笔迹才看 v2 */
+        if (o && o.why === 'empty') {
+          if (rect && v110 && okB(o.bounds)) { res({ ok: false, why: 'empty', bounds: okB(o.bounds) }); return; }
+          snapV2(id, mx, rect, sc).then(res, () => res({ ok: false, why: 'error' })); return;
+        }
         res({ ok: false, why: 'error' });
       } });
-      tell({ k: 'snap', id, req, max: mx });
+      const m = { k: 'snap', id, req, max: mx };
+      if (rect) { m.rect = rect.slice(); if (sc) m.scale = sc; }
+      tell(m);
     });
+  }
+  /* ---------- v23 长纸切块（规矩见头注释 v23 第 2 条） ---------- */
+  const TILE = { tileW: 2000, tileH: 1400, overlap: 120, px: 2500, maxTiles: 16 }, LONG = 2000;
+  const longOf = (b) => { const r = okB(b); if (!r) return false; const p = pad(r, SNAP_PAD); return Math.max(p[2] - p[0], p[3] - p[1]) > LONG; };
+  /* 一个方向 [a0, a1] 切成长 T 的段：放得下就一段（就是全长）；否则 n = ⌈(L − O) / (T − O)⌉ 段，均匀摆开、首尾贴边，相邻重叠 T − 步长 ≥ O */
+  function axis(a0, a1, T, O) {
+    const L = a1 - a0; if (L <= T) return [[a0, a1]];
+    const n = Math.ceil((L - O) / (T - O)), step = (L - T) / (n - 1);
+    return Array.from({ length: n }, (_, k) => (k === n - 1 ? [a1 - T, a1] : [a0 + k * step, a0 + k * step + T]));
+  }
+  /* 范围 R 怎么切：{rects（从上到下、从左到右）, tw, th（块的大小，放大过的）, scale（像素 / 纸面单位）, squeezed, land（横块）} */
+  function tileGrid(R, o0) {
+    const o = Object.assign({}, TILE, o0 || {}), O = o.overlap;
+    const cnt = (tw, th) => axis(R[0], R[2], tw, O).length * axis(R[1], R[3], th, O).length;
+    const nL = cnt(o.tileW, o.tileH), nP = cnt(o.tileH, o.tileW);   // 横块 / 竖块
+    const land = nL < nP || (nL === nP && innerWidth >= innerHeight);
+    let tw = land ? o.tileW : o.tileH, th = land ? o.tileH : o.tileW, squeezed = false;
+    for (let g = 0; g < 200 && cnt(tw, th) > o.maxTiles; g++) { tw *= 1.1; th *= 1.1; squeezed = true; }   // 块太多：块等比放大到装得下
+    const rects = []; axis(R[1], R[3], th, O).forEach(([y0, y1]) => axis(R[0], R[2], tw, O).forEach(([x0, x1]) => rects.push([x0, y0, x1, y1].map(r2))));
+    return { rects, tw, th, scale: o.px / Math.max(tw, th), squeezed, land };
+  }
+  async function snapTiles(key, o0) {
+    const o = Object.assign({}, TILE, o0 || {}), id = typeof key === 'string' && key ? key : keyNow();
+    if (!tileable()) return { ok: false, why: 'error' };
+    try {
+      /* 这页的范围：浏览器读 v2 稿；App 先看给的 / 回复里的 bounds（新笔迹），没有新笔迹的页按浏览器的办法画 v2 */
+      let doc = null, bounds = okB(o.bounds), mode = 'rect';
+      if (NI() && !bounds) { const x = await snap(id, { max: o.px }); if (!x.ok && x.why !== 'empty') return { ok: false, why: 'error' }; bounds = okB(x.bounds); }
+      if (!NI() || !bounds) {
+        mode = 'v2'; doc = D.id === id && D.doc && !D.doc.ph ? D.doc : await readDoc(id);
+        const ss = doc.s.slice(); if (D.id === id && D.cur && D.cur.st && D.cur.st.p.length && !ss.includes(D.cur.st)) ss.push(D.cur.st);
+        const ink = ss.filter((x) => !x.e); if (!ink.length) return { ok: false, why: 'empty' };
+        bounds = boxOf(ink.map(bbox)).map(r2);
+      }
+      const R = o.rect && okRect(o.rect) ? o.rect.slice() : pad(bounds, SNAP_PAD).map(r2);
+      const one = (rect, scale) => (mode === 'v2' ? snapV2(id, o.px, rect, scale, doc).catch(() => ({ ok: false, why: 'error' })) : snap(id, { rect, scale, max: o.px }));
+      const over = await one(R, null);
+      if (!over.ok) return { ok: false, why: over.why === 'empty' ? 'empty' : 'error' };
+      const G = tileGrid(R, o), tiles = [];
+      for (let k = 0; k < G.rects.length; k++) {
+        if (o.onTile) try { o.onTile(k + 1, G.rects.length); } catch (e) {}
+        const x = await one(G.rects[k], G.scale);
+        if (x.ok) tiles.push({ i: tiles.length + 1, data: x.data, w: x.w, h: x.h, box: G.rects[k].slice() });
+        else if (x.why !== 'empty') return { ok: false, why: 'error' };   // 有一块导不出：整个不分（exam.js 退回一张图）
+      }
+      return { ok: true, over: { data: over.data, w: over.w, h: over.h, box: R }, tiles, exact: true, mode, squeezed: G.squeezed, bounds, region: R };
+    } catch (e) { return { ok: false, why: 'error' }; }
   }
 
   /* ---------- Apple Pencil 双击（原生套壳派发） ---------- */
@@ -1253,6 +1343,7 @@
 
   window.Kit = window.Kit || {};
   Kit.draft = { D, ui, V, open, close, flush, render, fix, homeView, setView, snap, canSnap, hasInk, snapBox, snapFit, keyNow, get doc() { return D.doc; }, get gesture() { return G; },
+    snapTiles, tileable, longOf, tileGrid, ghostFix,   // v23 长纸分块（exam.js v14）
     /* v20 翻页：pgOf(键) 拆键；pages(键, {all}) 这一来源（all：整本）的页 [{k, run, q, n, ink, w}]（同步，本机 + 上次从电脑取的）；
        pagesAsync 先去电脑上取一次（最多等 2.5 秒）；book() 当前这本；go(键) / flip(±1) / addPage() 翻页、加页；fetchPages 测试用 */
     pgOf, pgKey, pages: pagesOf, pagesAsync, book: () => { const bk = curBook(); return bk && { t: bk.t, q: bk.q, own: bk.own, cur: bk.cur, list: bk.list.map((x) => ({ k: x.k, ink: x.ink, w: x.w })), touched: bk.touched }; },
@@ -1271,7 +1362,7 @@
            App 把换纸排在这一笔后面，最多等 300ms，250–255 / 215–230），记在上一张上，不算这一张的次数 */
         if (NV.n === 0 && NV.prev && can) { keepNB(NV.prev, b); if (okB(b)) noteWrite(NV.prev); return; }   // 复核：prev 可能就是 id（› 再 ‹ 翻回来了），一样记在 prev 上
         NV.undo = can; NV.bounds = b; NV.n++;
-        if (NV.n === NV.need && NV.id && D.open && !okB(b) && nudgeOn()) retile(NV.id);   // v22：App 读完这张纸、是空纸：推一下缩放逼 PencilKit 重画瓦片
+        if (NV.n === NV.need && NV.id && D.open && !okB(b) && nudgeOn() && !ghostFix()) retile(NV.id);   // v22：App 读完这张纸、是空纸：推一下缩放逼 PencilKit 重画瓦片；v23：App 1.10（ghostFix）自己换画布，不推
         if (nvOK()) keepNB(NV.id, NV.bounds);   // v18：App 读完这份纸以后报的才存（之前那几次是上一张纸的 / 空画布的）
         if (nvOK() && NV.n > NV.need && can && okB(NV.bounds)) noteWrite(NV.id);   // v20：读完盘以后又写了一笔（v20.1：只认 undo = true）= 这页刚写过
         paintUndo();

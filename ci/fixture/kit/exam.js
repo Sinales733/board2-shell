@@ -130,6 +130,32 @@
      带字钮共用 .qbtn（exam.css v8 起，回看 / 平时讲解的上一题 / 下一题同一套）。草稿纸开着时底栏和答题卡在纸上面、在报给 App 的让出区里（draft.js v23）。
    v13（2026-12-12，验收改）：纸又盖住底栏和答题卡了（和改前一样，写字时掌根碰不到"下一题"；draft.js 回到 v22，exam.css v10）。
      纸一打开（#draft 加上 on），开着的答题卡就收起；纸开着时 sheet(true) 不升起。
+   v14（2026-12-12，长草稿分块交卷；方案 .claude/tmp/snapbig/design.md 第 4、5 节，draft.js v23、tools/exam_lib.py 同批）：
+     只在"精确后端"（Kit.draft.tileable()：浏览器，或带 snapRect 的 App 1.10）做；旧 App 1.9 一切照旧（写太长照旧不能圈、交看得见的那块）。
+     长纸 = 导出回的 bounds（这页笔迹范围）四周留 40 后最长边超过 2000，或导出只取了看得见的那块（part）。
+     1 交卷整理（snapAll → prep）：没圈的长纸 Kit.draft.snapTiles 导一张总览 + 若干分块，放 CACHE（{…总览, tiles: [{i, data, w, h, box}], squeezed}）；
+       分块失败退回一张图的老做法。总预算按块数加（每块 2 秒，最多 120 秒）；取消钮照旧能停；遮罩上多一行第几块 / 共几块（ui.exam.tileWait）。
+     2 圈选记纸面坐标：长纸的圈选浮层把分块竖着排开（每块一张图，块之间空一点），框只能落在一块里（落在两块上按重叠多的那块收进去）；
+       存 sel.pp = [X0, Y0, X1, Y1]（纸面坐标，按那一块导出时的 box 换算），x / y / w / h / iw / ih / pr 照旧按"那一块的图"写（老代码看得懂）。
+       交卷按 pp 四周留 40 重新导出一张（1.25 像素 / 纸面单位，最长边 2500；圈的块比一块还大就再切块），crop 是 pp 在这张图里的位置，另带 cropBox = pp；
+       圈完再往框外写，纸面坐标不变，不会对不上。短纸照旧（pr + 比例裁）；圈的时候是短纸、后来写长了的，按 pr 和比例换成纸面坐标照样重导（不再整张带 lost）。
+       圈过的那页导出是空的（擦光了）：整张（长纸是总览 + 分块）带 lost。
+     3 上传（upload）：带分块的先逐块 POST /exam/img {run, id, tile: i, dv: null, data, w, h, box, pg}，再 POST 总览带 tiles: [{i, w, h}]（"提交"）；
+       电脑回 409 missTiles 补传缺的几块再提交一次；分块被拒（413 等）缩到 1600 再试，还不行只交总览带 tilesMiss。
+       dv: null 是给没重启的老 server.py 的：老的一看到 dv 字段就走草稿页那条路，在写任何东西之前回 400 / 409（不会把分块当成整题的图收下、推进判卷）；
+       新的先认 tile，回复里一定带 tile。回复里没有 tile = 老服务端：这题只交总览（和以前一样一张图），不丢图、不记 fail。
+     4 成绩单、回看里点缩略图：大图依次是总览和每一块（GET /exam/img 多带 tile=i；电脑那份 pics[题号].tiles）。
+     5 顺手修：确认框点"继续做题"（#exSureBack）把答题卡也收起。
+   v15（2026-12-12，独立审查后改 v14）：
+     1 分块请求的回应怎么认（tileSt）：带 tile = 新 server.py；不带 tile 的只有 400 / 404 / 409 / 415 的 JSON 对象（又不是离线代理回的 offline）才算老 server.py、只交总览；
+       没连上（0、502 / 503 / 504、offline、带 retry 的）这题这轮不交、下轮重传；别的（不带 tile 的 413 / 500 等）按这块不收：缩小重试，还不行记缺块。
+       分块请求网址带 ?tile=<i>（server.py 没读请求体就回 413 时也能带上 tile）。
+     2 每一块都没传上：不带 tiles 清单、只交总览，带 tilesMiss（全部块号）——电脑记下"分块没传上、只有总览"，不再发空清单被 400 连总览一起丢。
+     3 长纸圈选浮层放大上限：分块时放到任意一块能放满屏（原来最多 6 倍）。
+     4 内存：圈选浮层的分块图先缩到最长边 1000 再挂、一块一块解码；交卷上传时每块传上就放掉图（只留尺寸），电脑又说缺这块时这题重新导、重新切。
+     5 cutPP 按 pp 原样导出（不再四周留 40，免得露出邻行）；crop 保持原意（交的这张在整张草稿图上的位置，整张 = bounds 留 40 的范围），另带 cropBox = pp。
+     6 只交了看得见那块（part）的图带 part: true，判卷材料写明。
+     7 成绩单 paintCard：画出来的和上次一字不差就不动 DOM（后台补传、轮询回来都会重画，整排换掉时正好点下去的那一下会丢）。
 */
 (function () {
   'use strict';
@@ -636,9 +662,12 @@
   }
   function fixSel(r, id) {
     const a = r.ans[id]; if (!a || !a.sel || !Kit.draft || !Kit.draft.snapBox) return;
+    if (a.sel.pp) return;   // v14：记的是纸面坐标，范围怎么变都不用换算
     const key = selPg(r, id, a.sel);   // v7：圈在哪一页就看哪一页
     if (a.sel.pr && Kit.draft.snapFit && Kit.draft.snapFit(key) === 'big') {   // 审查 1：圈完又写得太长（导出只取看得见的那块）：去掉 pr，交卷走整张
-      const t = iso(), s = Object.assign({}, a.sel, { t }); delete s.pr; r.ans[id] = Object.assign({}, a, { sel: s, t }); touch(r); return;
+      const t = iso(), s = Object.assign({}, a.sel, { t }); delete s.pr;
+      if (exact()) s.pp = ppOf(a.sel);   // v14：精确后端按 pr 换成纸面坐标留着，交卷按它重导
+      r.ans[id] = Object.assign({}, a, { sel: s, t }); touch(r); return;
     }
     if (!a.sel.pr) return;
     const p1 = Kit.draft.snapBox(key), s = a.sel, p0 = s.pr; if (!p1) return;
@@ -763,6 +792,18 @@
 
   /* ---------- 草稿图：导出、判空、裁圈选（阶段 B） ---------- */
   const NATIVE = () => !!(window.B2Native && window.B2Native.ink);
+  /* v14 长纸分块：精确后端（浏览器 / App 1.10）才做；导出结果 x 是不是长纸（bounds 留边后超过 2000，或只取了看得见的那块） */
+  const exact = () => !!(Kit.draft && Kit.draft.tileable && Kit.draft.tileable());
+  const longX = (x) => exact() && !!x && (x.part === true || (!!Kit.draft.longOf && Kit.draft.longOf(x.bounds)));
+  const TILE_PX = 1.25, SNAP_TILE = 2000, SNAP_CAP = 120000;   // 圈的那块重导的比例（同分块）；交卷整理每块加的预算、总预算上限
+  const r2 = (v) => Math.round(v * 100) / 100;
+  /* 圈选的纸面坐标：有 pp 就是它；只有 pr（短纸圈的）按比例换算 */
+  const ppOf = (s) => (Array.isArray(s.pp) && s.pp.length === 4 ? s.pp.slice() : Array.isArray(s.pr) && s.pr.length === 4
+    ? [s.pr[0] + s.x * (s.pr[2] - s.pr[0]), s.pr[1] + s.y * (s.pr[3] - s.pr[1]), s.pr[0] + (s.x + s.w) * (s.pr[2] - s.pr[0]), s.pr[1] + (s.y + s.h) * (s.pr[3] - s.pr[1])].map(r2) : null);
+  /* 分块结果 → 要传的那一份：总览当主图，tiles 另传（先分块后总览） */
+  function tiledPic(t, pg, lost) {
+    return { data: t.over.data, w: t.over.w, h: t.over.h, crop: null, lost: !!lost, part: false, pg, tiles: t.tiles.map((k) => ({ i: k.i, data: k.data, w: k.w, h: k.h, box: k.box })), squeezed: !!t.squeezed || undefined };
+  }
   /* 导出一题的草稿纸：{ok, data, w, h} / {ok: false, why: 'empty' | 'error'}。导不出再试一次；
      浏览器里 snap 读不到电脑上那份时也回 empty（断网），所以 empty 要 /draft 取得到才算数，取不到按导不出（App 里读的是本机存的，empty 就是空） */
   const SNAP_ONE = 12000, SNAP_ALL = 40000, UP_ALL = 60000;   // 审查 8：一题最多等、交卷前整理总共最多等、后台补传一轮最多多久
@@ -822,14 +863,41 @@
     const out = c.toDataURL('image/jpeg', 0.82); c.width = c.height = 0;
     return { data: out, w, h };
   }
+  /* v14 / v15：圈的位置（纸面坐标 pp）原样重新导出一张（v15 不再留边）；比一块还大再切块。cropBox = pp；
+     crop 照原意 = 交的这张在整张草稿图上的位置（整张 = 这页 bounds 四周留 40，没有 bounds 用整张导出的 box；都没有不带 crop）。圈的地方擦光了 → null（交整张带 lost） */
+  async function cutPP(pg, pp, xw) {   // xw：整张导出的那次结果（看它的 bounds / box）
+    const R = pp.map(r2), W = R[2] - R[0], H = R[3] - R[1];
+    const B = xw && Array.isArray(xw.bounds) && xw.bounds.length === 4 ? [xw.bounds[0] - 40, xw.bounds[1] - 40, xw.bounds[2] + 40, xw.bounds[3] + 40] : xw && Array.isArray(xw.box) && xw.box.length === 4 ? xw.box : null;
+    let crop = null;
+    if (B && B[2] > B[0] && B[3] > B[1]) {
+      const x0 = cl01((R[0] - B[0]) / (B[2] - B[0])), y0 = cl01((R[1] - B[1]) / (B[3] - B[1])), x1 = cl01((R[2] - B[0]) / (B[2] - B[0])), y1 = cl01((R[3] - B[1]) / (B[3] - B[1]));
+      if (x1 > x0 && y1 > y0) crop = [x0, y0, x1 - x0, y1 - y0].map(r4);
+    }
+    if (Math.min(W, H) > 1400 || Math.max(W, H) > 2000) {   // 横竖都装不进一块（2000×1400）：这一块再切
+      const t = await Kit.draft.snapTiles(pg, { rect: R });
+      if (t.ok && t.tiles.length) return Object.assign(tiledPic(t, pg, false), { crop, cropBox: pp });
+      if (t.why === 'empty') return null;
+      throw new Error('tiles');
+    }
+    const x = await Kit.draft.snap(pg, { rect: R, scale: TILE_PX, max: MAXPX });
+    if (!x.ok) { if (x.why === 'empty') return null; throw new Error('snap'); }
+    const j = /^data:image\/jpeg;base64,/.test(String(x.data)) ? x : Object.assign({}, x, await jpeg(x.data));
+    return { data: j.data, w: j.w, h: j.h, crop, cropBox: pp, lost: false, pg };
+  }
   async function prep(r, id, x) {
     if (!/^data:image\/jpeg;base64,/.test(String(x.data))) x = Object.assign({}, x, await jpeg(x.data));
     /* 终审 6：App 的回复不带 box / part，太长（只取了看得见的那块）按 draft.js 存下的范围看 */
     const pg = x.pg || baseKey(r, id);   // v7：导的是哪一页
     if (!x.part && NATIVE() && Kit.draft.snapFit && Kit.draft.snapFit(pg) === 'big') x = Object.assign({}, x, { part: true });
-    const s = ((r.ans || {})[id] || {}).sel, whole = (lost) => ({ data: x.data, w: x.w, h: x.h, crop: null, lost, part: !!x.part, pg });
+    const s = ((r.ans || {})[id] || {}).sel, whole0 = (lost) => ({ data: x.data, w: x.w, h: x.h, crop: null, lost, part: !!x.part, pg });
+    /* v14：长纸（精确后端）整张交 = 总览 + 分块；分块失败退回一张 */
+    const whole = async (lost) => { if (longX(x)) { const t = await Kit.draft.snapTiles(pg, { bounds: x.bounds }); if (t.ok && t.tiles.length) return tiledPic(t, pg, lost); } return whole0(lost); };
     if (!s) return whole(false);
     if (selPg(r, id, s) !== pg) return whole(true);   // v7：导的不是圈的那页（不该有）：整张
+    if (exact() && (s.pp || (s.pr && longX(x)))) {   // v14：纸面坐标重导（记了 pp 的；短纸圈的、后来写长了的按 pr 换算）
+      const pp = ppOf(s), y = pp ? await cutPP(pg, pp, x) : null;
+      return y || whole(true);
+    }
     if (x.part || !s.pr) return whole(true);   // 审查 1：导出的只是看得见的那块 / 圈的时候不知道纸面范围：交整张
     let t = s;
     if (Array.isArray(x.box) && x.box.length === 4) {   // 浏览器：导出带纸面范围，和圈的时候的对一遍，变了按纸面坐标换算
@@ -846,20 +914,27 @@
   /* 交卷前逐题导出主观题（遮罩数 k/n）：M.snaps = {run, res: {题号: ok | empty | error}}，导出的图（裁好的）放 CACHE 等交上卷再传 */
   const CACHE = new Map();
   async function snapAll(r, ids, res0) {
-    const box = $('#exSnap'), n = $('#exSnapN'), res = res0 || {}, t0 = Date.now(); let k = 0, fails = 0, cancel = false, stop = null;
+    const box = $('#exSnap'), n = $('#exSnapN'), tl = $('#exSnapT'), res = res0 || {}, t0 = Date.now(); let k = 0, fails = 0, cancel = false, stop = null, lim = SNAP_ALL;
     M.snaps = { run: r.run, res, pg: M.snaps && M.snaps.run === r.run && M.snaps.pg ? M.snaps.pg : {} };   // v7 pg：每题导的是哪一页
     if (Kit.draft.flush) Kit.draft.flush();   // 审查 12：当前这份先发出去（draft.js v17 的 readDoc 会等它落地）
     const off = new Promise((y) => { stop = y; }); M.snapStop = () => stop({ cancel: true });
-    box.classList.add('on');
+    box.classList.add('on'); if (tl) tl.hidden = true;
     try {
       for (const id of ids) {
-        if (Date.now() - t0 > SNAP_ALL) break;   // 审查 8：总共最多等 40 秒，剩下的交卷后在后台补
+        if (Date.now() - t0 > lim) break;   // 审查 8：总共最多等 40 秒（v14：分块的每块加 2 秒，最多 120 秒），剩下的交卷后在后台补
         n.textContent = (++k) + '/' + ids.length;
         const x = await Promise.race([snapPick(r, id), off]);   // v7：挑哪一页见 snapPick
         if (x.cancel) { cancel = true; break; }   // 点了取消：回做题屏
         if (x.ok) {
           res[id] = 'ok'; fails = 0; M.snaps.pg[id] = x.pg;
-          try { CACHE.set(r.run + '|' + id, await prep(r, id, x)); } catch (e) { res[id] = 'error'; }
+          if (tl) tl.hidden = !longX(x);   // v14：长纸要切块，多等一会儿：出一行字
+          try {
+            const p = await Promise.race([prep(r, id, x), off]);
+            if (p && p.cancel) { cancel = true; break; }   // 切块时点了取消
+            CACHE.set(r.run + '|' + id, p);
+            if (p.tiles) lim = Math.min(SNAP_CAP, lim + SNAP_TILE * p.tiles.length);
+          } catch (e) { res[id] = 'error'; }
+          if (tl) tl.hidden = true;
           if (!(r.ans[id] && r.ans[id].ink)) { r.ans[id] = Object.assign({}, r.ans[id], { ink: true, t: iso() }); touch(r); }
         } else if (x.why === 'empty') {
           res[id] = 'empty'; fails = 0; CACHE.delete(r.run + '|' + id);
@@ -876,8 +951,59 @@
     let r = E.runs[run];
     if (!r || UP.has(run) || r.subPending || !['submitted', 'grading'].includes(r.state) || !snapOK() || !needPic(r).length) return;
     UP.add(run); M.lastUp = Date.now(); let got = false, bad = 0; const t0 = Date.now();
-    const send = (id, p) => api('exam/img', p === 'empty' ? { run, id, empty: true } : { run, id, data: p.data, w: p.w, h: p.h, crop: p.crop, lost: p.lost || undefined, pg: p.pg || undefined });   // v7.1 pg：这张图是哪一页（电脑存进 pics[id].pg）
+    const send0 = (id, p) => api('exam/img', p === 'empty' ? { run, id, empty: true } : { run, id, data: p.data, w: p.w, h: p.h, crop: p.crop, lost: p.lost || undefined, pg: p.pg || undefined, cropBox: p.cropBox || undefined, part: p.part || undefined });   // v7.1 pg：这张图是哪一页（电脑存进 pics[id].pg）；v15 part：只交了看得见的那块
     const refused = (y) => !y.ok && ![0, 503, 409, 404].includes(y.status);   // 电脑收到了但不收（400 / 413 / 415 / 500……），不是没连上
+    /* v15 分块请求的回应（审查 1）：带 tile 的是新 server.py——成功 ok、没连上 / 被占着（503、retry）off、这题不收了（409 / 404）stop、别的（413 / 500 / 400…）no；
+       不带 tile：没连上（0、502 / 503 / 504、offline）off；400 / 404 / 409 / 415 的 JSON 对象才是老 server.py（old，它把分块当草稿页、存盘前就拒了）；别的不带 tile 的（413 / 500…）也算 no */
+    const tileSt = (y) => {
+      const o = y.data && typeof y.data === 'object' ? y.data : null;
+      if (o && o.offline) return 'off';
+      if (o && 'tile' in o) return y.ok ? 'ok' : y.status === 503 || o.retry ? 'off' : y.status === 409 || y.status === 404 ? 'stop' : 'no';
+      if (!y.status || [502, 503, 504].includes(y.status)) return 'off';
+      if (o && [400, 404, 409, 415].includes(y.status)) return 'old';
+      return 'no';
+    };
+    /* v14 分块：先一块块传（tile + dv:null，网址带 ?tile=），再传总览带清单。回 'ok'（p.tMiss = 传不上的块号）/ 'old' / 'off' / 'stop'（这题不收了）/ 'recut'（要补传的块图已经放掉了）。
+       only：电脑说缺的那几块（补传）；不给 only 时传过的块（k.up）不再传 */
+    const putTiles = async (id, p, only) => {
+      for (const k of p.tiles) {
+        if (only ? !only.includes(k.i) : k.up || p.tMiss.includes(k.i)) continue;
+        if (!k.data) return 'recut';
+        const b = { run, id, tile: k.i, dv: null, data: k.data, w: k.w, h: k.h, box: k.box, pg: p.pg || undefined };
+        let st = tileSt(await api('exam/img?tile=' + k.i, b));
+        if (st === 'no') {   // 这块太大 / 不认：缩小重压再试一次
+          const q = await jpeg(k.data, 1600).catch(() => null);
+          if (q) { st = tileSt(await api('exam/img?tile=' + k.i, Object.assign({}, b, q))); if (st === 'ok') Object.assign(k, q); }
+        }
+        if (st === 'ok') { k.up = true; k.data = null; p.tMiss = p.tMiss.filter((v) => v !== k.i); continue; }   // v15 审查 4：传上了就放掉这块的图（只留尺寸）
+        if (st === 'no') { if (!p.tMiss.includes(k.i)) p.tMiss.push(k.i); continue; }   // 还是不收：这块记缺，总览照传
+        return st;
+      }
+      return 'ok';
+    };
+    const send = async (id, p) => {
+      if (p === 'empty' || p === 'gone' || !p.tiles || !p.tiles.length) return send0(id, p);
+      p.tMiss = p.tMiss || [];
+      const halt = (st) => { if (st === 'recut') CACHE.delete(run + '|' + id); return { ok: false, status: st === 'stop' ? 409 : 0, data: null }; };   // recut：下一轮重新导、重新切
+      const st = await putTiles(id, p);
+      if (st === 'old') return send0(id, p);   // 旧 server.py：只交总览（和以前交的一样大）
+      if (st !== 'ok') return halt(st);
+      const main = () => {
+        const ok = p.tiles.filter((k) => !p.tMiss.includes(k.i));
+        const o = { run, id, data: p.data, w: p.w, h: p.h, crop: p.crop, lost: p.lost || undefined, pg: p.pg || undefined, cropBox: p.cropBox || undefined, part: p.part || undefined,
+          squeezed: p.squeezed || undefined, tilesMiss: p.tMiss.length ? p.tMiss.slice().sort((a, b) => a - b) : undefined };
+        if (ok.length) o.tiles = ok.map((k) => ({ i: k.i, w: k.w, h: k.h }));   // v15 审查 2：一块都没传上不带清单，只交总览 + tilesMiss
+        return api('exam/img', o);
+      };
+      let y = await main();
+      if (y.status === 409 && y.data && Array.isArray(y.data.missTiles) && y.data.missTiles.length) {   // 电脑说少了哪几块（断过线 / 清单对不上）：补传一次再交
+        const s2 = await putTiles(id, p, y.data.missTiles.map(Number));
+        if (s2 !== 'ok') return halt(s2);
+        y = await main();
+        if (y.status === 409 && y.data && y.data.missTiles) return { ok: false, status: 0, data: null };   // 还对不上：等下一轮
+      }
+      return y;
+    };
     try {
       for (const id of needPic(r)) {
         if (Date.now() - t0 > UP_ALL || bad >= 2) break;   // 审查 8：这一轮最多 60 秒、连着两题导不出就停，等下一轮
@@ -908,7 +1034,8 @@
           CACHE.delete(run + '|' + id); got = true;
           if (p && p.pg) (r.subPg = r.subPg || {})[id] = p.pg;   // v7：交上去的是哪一页（回看停在这页）
           r.pics = r.pics || {};
-          r.pics[id] = p === 'empty' ? { st: 'empty', t: iso() } : p === 'fail' ? { st: 'fail', t: iso() } : { st: 'ok', f: y.data.name, w: p.w, h: p.h, crop: p.crop || undefined, lost: p.lost || undefined, t: iso() };
+          r.pics[id] = p === 'empty' ? { st: 'empty', t: iso() } : p === 'fail' ? { st: 'fail', t: iso() } : { st: 'ok', f: y.data.name, w: p.w, h: p.h, crop: p.crop || undefined, lost: p.lost || undefined, t: iso(),
+            tiles: p.tiles && y.data.tiles ? p.tiles.filter((k) => !(p.tMiss || []).includes(k.i)).map((k) => ({ i: k.i, w: k.w, h: k.h })) : undefined };   // v14：新 server.py 收了分块（回 tiles: 块数）才记
           if (p === 'empty') r.res[id] = { r: 'blank', by: 'auto', t: r.submitted };
           if (p === 'fail') r.res[id] = { r: 'unclear', by: 'auto', why: 'upload', t: r.submitted };
           if (y.data.state && (ORDER[y.data.state] || 0) > (ORDER[r.state] || 0)) r.state = y.data.state;
@@ -1004,26 +1131,97 @@
     leaveQ();
     const key = curPage(r, id), tok = ++MK.tok;   // v7：圈的是现在翻到的这一页
     Object.assign(MK, { r, id, pg: key, x: null, box: null, pr: null, pts: null, pin: null, lock: false, long: false }); MK.ptr.clear(); mkLong(false);
+    mkIn.classList.remove('tl'); { const ts = mkIn.querySelector('.exmts'); if (ts) ts.innerHTML = ''; } if (mkTl) mkTl.hidden = true;   // v14
     mkImg.removeAttribute('src'); mkIn.classList.remove('on'); mkMsg.textContent = U('ui.exam.markLoading'); mkEl.classList.add('on'); mkPaint();
     const pr = Kit.draft.snapBox ? Kit.draft.snapBox(key) : null, fit = Kit.draft.snapFit ? Kit.draft.snapFit(key) : null;
     const x = await snapQ(r, id, undefined, key);
     if (tok !== MK.tok || !mkEl.classList.contains('on')) return;
     if (!x.ok) { mkMsg.textContent = U(x.why === 'empty' ? 'ui.exam.markEmpty' : 'ui.exam.markFail'); return; }
+    if (longX(x)) {   // v14：长纸（精确后端）：切好的块从上到下排开，在其中一块里圈
+      const t = await Kit.draft.snapTiles(key, { bounds: x.bounds });
+      if (tok !== MK.tok || !mkEl.classList.contains('on')) return;
+      if (t.ok && t.tiles.length) { mkTiles(t, (r.ans[id] || {}).sel, tok); return; }
+      /* 切不出来：照旧（太长的出一行提示、整张交） */
+    }
     /* 审查 1：写得太长（导出只取看得见的那块）：出一行提示，不让圈，只能整张交 */
     MK.long = !!x.part || (NATIVE() && fit === 'big'); mkLong(MK.long);
     /* 纸面范围：浏览器导出自己带（box）；App 的只在 snapBox 算出来的像素和这张图对得上时才记（App 报的范围万一是旧的，就不记，交卷时走整张） */
     MK.x = x; MK.pr = MK.long ? null : Array.isArray(x.box) ? x.box.slice() : pr && dims(pr, MAXPX).every((v, k) => Math.abs(v - [x.w, x.h][k]) <= 2) ? pr.map((v) => Math.round(v * 100) / 100) : null;
-    const s = (r.ans[id] || {}).sel; MK.box = s && !MK.long && selPg(r, id, s) === key ? [s.x, s.y, s.w, s.h] : null;   // v7：圈在别的页上的框不搬过来
+    const s = (r.ans[id] || {}).sel; MK.box = s && !MK.long && selPg(r, id, s) === key ? (s.pp && MK.pr ? ppIn(s.pp, MK.pr) : [s.x, s.y, s.w, s.h]) : null;   // v7：圈在别的页上的框不搬过来；v14：按纸面坐标记的换算到这张图上
     mkImg.onload = () => { if (tok !== MK.tok) return; mkMsg.textContent = ''; mkIn.classList.add('on'); mkFit(); mkPaint(); };
     mkImg.src = x.data;
   }
+  /* v14：纸面矩形 pp 落在纸面范围 b 的图上的比例 [x, y, w, h]；落在外面 → null */
+  function ppIn(pp, b) {
+    const W = b[2] - b[0], H = b[3] - b[1], x0 = cl01((pp[0] - b[0]) / W), y0 = cl01((pp[1] - b[1]) / H), x1 = cl01((pp[2] - b[0]) / W), y1 = cl01((pp[3] - b[1]) / H);
+    return x1 - x0 < 0.005 || y1 - y0 < 0.005 ? null : [x0, y0, x1 - x0, y1 - y0];
+  }
+  /* v14 长纸圈选：块从上到下排开（块之间空 TL_GAP），MK.x = {w, h, tl: [{i, y, w, h, box}]}，比例坐标对的是整列；框只能落在一块里 */
+  const TL_GAP = 48, MK_TILE_PX = 1000, mkTl = $('#exMkTl');   // v15：浮层里每块图最长边
+  function mkTiles(t, s, tok) {
+    const W = Math.max(...t.tiles.map((k) => k.w)); let y = 0;
+    const tl = t.tiles.map((k) => { const o = { i: k.i, y, w: k.w, h: k.h, box: k.box }; y += k.h + TL_GAP; return o; });
+    const H = y - TL_GAP;
+    MK.x = { w: W, h: H, tl, data: null }; MK.pr = null; MK.long = false; mkLong(false);
+    MK.box = null;
+    if (s && s.pp && selPg(MK.r, MK.id, s) === MK.pg) {   // 圈过：落在哪块（重叠最多的那块）就画在哪块
+      let best = null, bo = 0;
+      tl.forEach((k) => { const b = ppIn(s.pp, k.box); if (b && b[2] * b[3] > bo) { bo = b[2] * b[3]; best = [k, b]; } });
+      if (best) { const [k, b] = best; MK.box = [b[0] * k.w / W, (k.y + b[1] * k.h) / H, b[2] * k.w / W, b[3] * k.h / H]; }
+    }
+    let box = mkIn.querySelector('.exmts'); if (!box) { box = document.createElement('div'); box.className = 'exmts'; mkIn.insertBefore(box, mkImg.nextSibling); }
+    box.innerHTML = '';
+    let left = tl.length;
+    const done = () => { if (tok !== MK.tok || --left > 0) return; mkMsg.textContent = ''; mkIn.classList.add('on'); mkFit(); mkPaint(); };
+    /* v15 审查 4：一块一块解码、缩到最长边 MK_TILE_PX 再挂（16 块原图一起挂要几百 MB），原图引用放掉；交卷的图按 pp 重导，不用这些 */
+    const small = async (src) => {
+      const im = await loadImg(src), k = Math.min(1, MK_TILE_PX / Math.max(im.naturalWidth, im.naturalHeight, 1));
+      if (k >= 1) return src;
+      const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(im.naturalWidth * k)); c.height = Math.max(1, Math.round(im.naturalHeight * k));
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height);
+      const d = c.toDataURL('image/jpeg', 0.85); c.width = c.height = 0; return d;
+    };
+    (async () => {
+      for (let j = 0; j < tl.length; j++) {
+        if (tok !== MK.tok) return;
+        const k = tl[j], d = t.tiles[j].data; t.tiles[j].data = null;
+        let src = d; try { src = await small(d); } catch (e) {}
+        if (tok !== MK.tok) return;
+        const im = document.createElement('img'); im.alt = ''; im.draggable = false; im.dataset.i = k.i;
+        Object.assign(im.style, { left: '0', top: (k.y / H * 100) + '%', width: (k.w / W * 100) + '%', height: (k.h / H * 100) + '%' });
+        im.onload = im.onerror = done; im.src = src; box.appendChild(im);
+      }
+    })();
+    mkIn.classList.add('tl');
+    if (mkTl) { mkTl.hidden = false; mkTl.textContent = String(U('ui.exam.markTiles')).replace('{n}', tl.length); }
+  }
+  /* 圈完的框（整列的比例）收进重叠最多的那一块里；收完太小返回 null */
+  function tlClamp(b) {
+    const X = MK.x, y0 = b[1] * X.h, y1 = (b[1] + b[3]) * X.h; let best = null, bo = 0;
+    X.tl.forEach((k) => { const o = Math.min(y1, k.y + k.h) - Math.max(y0, k.y); if (o > bo) { bo = o; best = k; } });
+    if (!best) return null;
+    const ny0 = Math.max(y0, best.y), ny1 = Math.min(y1, best.y + best.h), nx0 = b[0], nx1 = Math.min(b[0] + b[2], best.w / X.w);
+    if ((ny1 - ny0) / X.h * MK.fh * MK.z < 18 || (nx1 - nx0) * MK.fw * MK.z < 18) return null;
+    return [nx0, ny0 / X.h, nx1 - nx0, (ny1 - ny0) / X.h];
+  }
+  /* 整列比例的框 → 那一块的比例 + 纸面坐标 */
+  function tlSel(b) {
+    const X = MK.x, cy = (b[1] + b[3] / 2) * X.h, k = X.tl.find((q) => cy >= q.y && cy <= q.y + q.h) || X.tl[0];
+    const fx = b[0] * X.w / k.w, fy = (b[1] * X.h - k.y) / k.h, fw = b[2] * X.w / k.w, fh = b[3] * X.h / k.h, bw = k.box[2] - k.box[0], bh = k.box[3] - k.box[1];
+    const pp = [k.box[0] + fx * bw, k.box[1] + fy * bh, k.box[0] + (fx + fw) * bw, k.box[1] + (fy + fh) * bh].map(r2);
+    return { x: r4(fx), y: r4(fy), w: r4(fw), h: r4(fh), iw: k.w, ih: k.h, pr: k.box.slice(), pp };
+  }
   function mkLong(on) { $('#exMkLong').hidden = !on; mkEl.classList.toggle('long', !!on); }
-  function markClose() { MK.tok++; MK.x = null; MK.pts = null; MK.pin = null; MK.long = false; MK.ptr.clear(); mkLong(false); mkEl.classList.remove('on'); mkIn.classList.remove('on'); mkImg.removeAttribute('src'); }
+  function markClose() {
+    MK.tok++; MK.x = null; MK.pts = null; MK.pin = null; MK.long = false; MK.ptr.clear(); mkLong(false); mkEl.classList.remove('on'); mkIn.classList.remove('on'); mkImg.removeAttribute('src');
+    mkIn.classList.remove('tl'); const ts = mkIn.querySelector('.exmts'); if (ts) ts.innerHTML = ''; if (mkTl) mkTl.hidden = true;   // v14
+  }
   function markDone() {
     const r = MK.r, id = MK.id;
     if (r && id && M.run === r && MK.x) {
       const a = r.ans[id], t = iso();
-      if (MK.box) { const [x, y, w, h] = MK.box.map(r4); r.ans[id] = { ink: true, t, sel: { x, y, w, h, iw: MK.x.w, ih: MK.x.h, pr: MK.pr || undefined, pg: MK.pg && MK.pg !== baseKey(r, id) ? MK.pg : undefined, t } }; }   // v7 pg：圈在第几页（第一页不写）
+      if (MK.box && MK.x.tl) { r.ans[id] = { ink: true, t, sel: Object.assign(tlSel(MK.box), { pg: MK.pg && MK.pg !== baseKey(r, id) ? MK.pg : undefined, t }) }; }   // v14：长纸圈在一块里：记纸面坐标 pp
+      else if (MK.box) { const [x, y, w, h] = MK.box.map(r4); r.ans[id] = { ink: true, t, sel: { x, y, w, h, iw: MK.x.w, ih: MK.x.h, pr: MK.pr || undefined, pg: MK.pg && MK.pg !== baseKey(r, id) ? MK.pg : undefined, t } }; }   // v7 pg：圈在第几页（第一页不写）
       else r.ans[id] = { ink: true, t, pg: MK.pg || undefined };   // 整张交（导得出图就是有字）；审查 9：圈选状态变了 t 换新；v7.1：记下看的是哪一页（第一页也写），交卷交这页
       touch(r); paintStrip(); paintMk();
     }
@@ -1031,7 +1229,10 @@
   }
   function mkFit() {
     const W = mkPg.clientWidth, H = mkPg.clientHeight, s = Math.min((W - 32) / MK.x.w, (H - 32) / MK.x.h, 2);
-    MK.fw = MK.x.w * s; MK.fh = MK.x.h * s; MK.z = 1; MK.tx = (W - MK.fw) / 2; MK.ty = (H - MK.fh) / 2; mkXf();
+    MK.fw = MK.x.w * s; MK.fh = MK.x.h * s; MK.z = 1; MK.tx = (W - MK.fw) / 2; MK.ty = (H - MK.fh) / 2;
+    MK.zMax = 6;   // v15 审查 3：分块时放大上限放到任意一块能放满屏
+    if (MK.x.tl) MK.x.tl.forEach((k) => { const sw = k.w / MK.x.w * MK.fw, sh = k.h / MK.x.h * MK.fh; if (sw > 0 && sh > 0) MK.zMax = Math.max(MK.zMax, Math.min((W - 32) / sw, (H - 32) / sh)); });
+    mkXf();
   }
   function mkXf() {   // 放大以后不许把图挪出画面：比画面小就居中，比画面大就边不离开画面
     const W = mkPg.clientWidth, H = mkPg.clientHeight, w = MK.fw * MK.z, h = MK.fh * MK.z;
@@ -1042,7 +1243,7 @@
     mkIn.style.setProperty('--mz', MK.z);
   }
   function mkZoom(z, cx, cy) {   // 以屏幕上 (cx, cy) 为中心缩放
-    const b = mkPg.getBoundingClientRect(), px = cx - b.left, py = cy - b.top, nz = Math.max(1, Math.min(6, z));
+    const b = mkPg.getBoundingClientRect(), px = cx - b.left, py = cy - b.top, nz = Math.max(1, Math.min(MK.zMax || 6, z));
     const ux = (px - MK.tx) / MK.z, uy = (py - MK.ty) / MK.z;
     MK.z = nz; MK.tx = px - ux * nz; MK.ty = py - uy * nz; mkXf();
   }
@@ -1091,7 +1292,7 @@
     if (!MK.ptr.delete(e.pointerId)) return;
     if (MK.pts && !MK.ptr.size) {
       const b = bboxOf(MK.pts); MK.pts = null;
-      if (e.type !== 'pointercancel' && b[2] * MK.fw * MK.z >= 18 && b[3] * MK.fh * MK.z >= 18) MK.box = b;   // 太小（点了一下）不算
+      if (e.type !== 'pointercancel' && b[2] * MK.fw * MK.z >= 18 && b[3] * MK.fh * MK.z >= 18) { const c = MK.x && MK.x.tl ? tlClamp(b) : b; if (c) MK.box = c; }   // 太小（点了一下）不算；v14 长纸：收进一块里
       mkPaint();
     }
     if (MK.ptr.size < 2) MK.pin = null;
@@ -1136,7 +1337,7 @@
   };
   function hideSure() { $('#exSure').classList.remove('on'); }
   $('#exSub').onclick = askSubmit;
-  $('#exSureBack').onclick = () => { hideSure(); if (M.snaps && M.run && M.snaps.run === M.run.run) { M.run.ids.forEach((id) => CACHE.delete(M.run.run + '|' + id)); M.snaps = null; } };   // 回去接着做：还会再写，导出的作废
+  $('#exSureBack').onclick = () => { hideSure(); sheet(false); if (M.snaps && M.run && M.snaps.run === M.run.run) { M.run.ids.forEach((id) => CACHE.delete(M.run.run + '|' + id)); M.snaps = null; } };   // 回去接着做：还会再写，导出的作废
   $('#exSure').addEventListener('click', (e) => { if (e.target === e.currentTarget) $('#exSureBack').onclick(); });
   $('#exSureGo').onclick = async () => {
     const r = M.run; if (!r || M.going) return;
@@ -1190,7 +1391,9 @@
   }
   /* 一行的状态：主观题还在等判、电脑上又没有它的图 = 图还没传上 */
   const rowSt = (r, id) => { const x = (r.res || {})[id] || { r: 'wait' }; if (x.r === 'wait' && r.types[id] !== 'choice' && !(r.pics || {})[id]) return 'up'; return DONE.includes(x.r) ? x.r : 'wait'; };
-  const picUrl = (r, id) => 'exam/img?run=' + encodeURIComponent(r.run) + '&id=' + encodeURIComponent(id) + (DEMO ? '&demo=1' : '') + '&v=' + encodeURIComponent(((r.pics || {})[id] || {}).t || '');
+  const picUrl = (r, id, i) => 'exam/img?run=' + encodeURIComponent(r.run) + '&id=' + encodeURIComponent(id) + (i ? '&tile=' + i : '') + (DEMO ? '&demo=1' : '') + '&v=' + encodeURIComponent(((r.pics || {})[id] || {}).t || '');
+  /* v14：大图 = 总览 + 一块块（从上到下排开往下翻）。分块用 tile=（App 的离线缓存键会去掉 t=） */
+  const picUrls = (r, id) => [picUrl(r, id)].concat((((r.pics || {})[id] || {}).tiles || []).filter((k) => k && Number.isInteger(k.i)).map((k) => picUrl(r, id, k.i)));
   async function paintCard() {
     const r = M.card; if (!r) return;
     const tok = ++M.tok, qs = await Promise.all(r.ids.map(qget));   // 主观题的也取：补练的 tag 要看 unit / topic
@@ -1203,7 +1406,7 @@
     const redo = redoIds(r), canRedo = redo.length && !doingOf(r.paper);
     const noPic = !r.subPending && !snapOK() && needPic(r).length, noGr = !r.subPending && r.state === 'grading' && hasWait(r) && M.watcher && M.watcher.online === false;
     const T = totalOf(r), estMark = estMk();
-    cardL.innerHTML = `<p class="exat">${esc(U('ui.exam.at'))} <b>${esc(when)}</b></p>`
+    const hL = `<p class="exat">${esc(U('ui.exam.at'))} <b>${esc(when)}</b></p>`
       + `<div class="exsum" data-pend="${T.pend}"><small>${esc(U('ui.exam.total'))}</small><b>${fmtP(T.s)}</b><span>/${fmtP(T.f)}</span><small>${esc(U('ui.exam.ptUnit'))}</small>${T.est ? estMark : ''}</div>`
       + (T.pend ? `<p class="exnote" data-k="scorePend">${esc(U('ui.exam.scorePend').replace('{n}', T.pend))}</p>` : '')
       + `<div class="excnt">${['ok', 'no', 'blank', 'unclear', 'wait'].filter((k) => k !== 'unclear' || cnt.unclear).filter((k) => k !== 'wait' || cnt.wait).map((k) => `<span data-r="${k}"><b>${cnt[k]}</b><small>${esc(U('ui.exam.st.' + k))}</small></span>`).join('')}</div>`
@@ -1211,10 +1414,13 @@
       + (r.subPending ? `<p class="exnote">${esc(U('ui.exam.offline'))}</p>` : '')
       + (noPic ? `<p class="exnote" data-k="noPic">${esc(U('ui.exam.noPic'))}</p>` : '')
       + (noGr ? `<p class="exnote" data-k="noGrader">${esc(U('ui.exam.noGrader'))}</p>` : '');
-    listEl.innerHTML = `<div class="exrows">${r.ids.map((id, k) => {
+    const hR = `<div class="exrows">${r.ids.map((id, k) => {
       const b = bits(r, id, qs[k], tags[k], false);
       return `<div class="exrow${b.pl ? ' haspt' : ''}${b.an ? ' hasana' : ''}" role="button" tabindex="0" data-id="${esc(id)}" data-r="${b.st}"><b class="exno">${esc(lab(r, id))}</b>${b.chip}${b.by}<span class="exdet">${b.det}</span>${b.side}${b.pl}${b.ab}</div>`;
     }).join('')}</div>`;
+    /* v15：和上次画的一字不差就不动 DOM——后台补传 / 轮询每回来一次都重画，正好赶上他点一行时整排换掉，这一下点击就丢了（accept_p 偶发进不了回看的根因） */
+    if (cardL._h !== hL) { cardL.innerHTML = hL; cardL._h = hL; }
+    if (listEl._h !== hR) { listEl.innerHTML = hR; listEl._h = hR; }
   }
   const estMk = () => `<small class="exest" title="${esc(U('ui.exam.estTip'))}">${esc(U('ui.exam.est'))}</small>`;
   const rich = (s) => (Kit.xin && Kit.xin.rich ? Kit.xin.rich(String(s), true) : esc(s));
@@ -1272,7 +1478,7 @@
   });
   function rowClick(e) {
     if (!M.card) return;
-    const th = e.target.closest('.exthumb'); if (th) { A.sheet([picUrl(M.card, th.dataset.pic)]); return; }   // 缩略图：大图看他交上去的那张
+    const th = e.target.closest('.exthumb'); if (th) { A.sheet(picUrls(M.card, th.dataset.pic)); return; }   // 缩略图：大图看他交上去的那张
     const sb = e.target.closest('[data-self]'); if (sb) { selfJudge(M.card, sb.closest('.exrow').dataset.id, sb.dataset.self); return; }
     const sm = e.target.closest('[data-same]'); if (sm) { sameGo(sm.dataset.same); return; }   // 练同类真题
     const ab = e.target.closest('[data-ana]'); if (ab) { anaToggle(ab); return; }   // v10：展开 / 收起思路分析
@@ -1365,7 +1571,7 @@
   new ResizeObserver(() => fitRv()).observe($('.bar'));
   function boxClick(e) {
     const r = M.card; if (!r) return;
-    const th = e.target.closest('.exthumb'); if (th) { A.sheet([picUrl(r, th.dataset.pic)]); return; }   // 缩略图：大图看他交上去的那张（同成绩单）
+    const th = e.target.closest('.exthumb'); if (th) { A.sheet(picUrls(r, th.dataset.pic)); return; }   // 缩略图：大图看他交上去的那张（同成绩单）
     const ab = e.target.closest('[data-ana]'), box = ab && ab.closest('.rvbox'), an = box && box.querySelector('.exana');
     if (an) { an.hidden = !an.hidden; ab.setAttribute('aria-expanded', String(!an.hidden)); }   // 思路分析：收起 / 展开
   }
@@ -1481,6 +1687,6 @@
     go, nextQ, prevQ,   // v11 回看换题（shell.js v45：讲到最后再往下走调 nextQ）
     isBank, bankQ, view: viewBank, solView, solClose, loadBank, BK, sameGo,   // 阶段 C：题目包（shell.js 的 pool / tryOpen / 薄弱点用 isBank、bankQ、view）
     busyDrafts: () => Object.values(E.runs).filter((r) => r && r.draft && (r.state === 'doing' || r.subPending || (['submitted', 'grading'].includes(r.state) && needPic(r).length) || dvNeed(r).length)).map((r) => r.draft),   // v7.1（draft.js 用）
-    _t: { snapQ, snapPick, prep, fixSel, CACHE, takeOrphan, sureSig, applyRes, adopt, pgFor, inkOf, scoreOf, totalOf, dvNeed, paintCard, notOk, nbr, rowSt } };   // _t：验收脚本用
+    _t: { snapQ, snapPick, prep, fixSel, CACHE, takeOrphan, sureSig, applyRes, adopt, pgFor, inkOf, scoreOf, totalOf, dvNeed, paintCard, notOk, nbr, rowSt, exact, longX, ppOf, cutPP, picUrls, tlSel, tlClamp } };   // _t：验收脚本用
   loadBank();
 })();
