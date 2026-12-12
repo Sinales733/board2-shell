@@ -715,9 +715,12 @@ final class ShotsUITests: XCTestCase {
         //      回来以后：这一下没被算成点击、工具条上没有残留的按下、同一个按钮点一下就生效（1.7"点不动"那一类状态残留）----
         do {
             let before = cancelLines().count, act0 = lastTap()["act"] as? Int ?? 0
-            // 上弦：App 在这一下按下的那一刻请宿主机打开设置 App（XCUITest 按下前自己要先等一两秒，所以不能由测试这边掐时间；simctl 打开设置 App 要 3–7 秒，按住 12 秒）
+            // 上弦：App 在这一下按下的那一刻请宿主机打开设置 App（XCUITest 按下前自己要先等一两秒，所以不能由测试这边掐时间）。
+            // 按住多久 = 这一下要撑到系统真的收走它：云端最近 3 次运行共 12 次实测，11 次从请求到系统收走 3.2–9.1 秒；1.10 第 1 轮 ink 竖屏
+            // 系统 12.3 秒才收走（宿主机打开设置 App 慢，App 这边 38 毫秒就发了请求），晚于按住 12 秒的抬起，这一下成了普通点击。按住 20 秒；
+            // 被收走以后 XCUITest 照样等满，多出来的只是时间，断言一条没动。下面的说明里记"请求→收走"用了多久，余量每轮看得见
             try? "1".write(to: outDir.appendingPathComponent("interrupt.arm"), atomically: true, encoding: .utf8)
-            if let c = center(wbtn("pen")) { mark("press-interrupted") { at(c.0, c.1).press(forDuration: 12.0) } }
+            if let c = center(wbtn("pen")) { mark("press-interrupted") { at(c.0, c.1).press(forDuration: 20.0) } }
             try? FileManager.default.removeItem(at: outDir.appendingPathComponent("interrupt.arm"))
             mark("interrupt-return-foreground") { app.activate(); settle(2.5) }   // 被切到后台以后回前台这一段也标上（卡顿归类用）
             let newL = Array(cancelLines().dropFirst(before))
@@ -726,8 +729,18 @@ final class ShotsUITests: XCTestCase {
             let noAct = (lastTap()["act"] as? Int ?? 0) == act0
             let td = web()["toolDown"] as? [String: Any] ?? [:]
             let clean = (td["down"] as? Bool) == false && (td["touchPending"] as? Bool) == false
+            // 只记不判：App 发请求（按下那一刻）到系统收走这一下，隔了多少毫秒
+            var irLat = "?"
+            let irLog = (try? String(contentsOf: outDir.appendingPathComponent(name + ".ink.log"), encoding: .utf8)) ?? ""
+            if let irReqR = irLog.range(of: "test interrupt requested at touch began t=", options: .backwards),
+               let irReqT = Int64(String(irLog[irReqR.upperBound...].prefix { $0.isNumber })),
+               let irLine = newL.first(where: { $0.hasPrefix("native touch cancelled") }),
+               let irCanR = irLine.range(of: " t="),
+               let irCanT = Int64(String(irLine[irCanR.upperBound...].prefix { $0.isNumber })) {
+                irLat = "\(irCanT - irReqT)ms"
+            }
             step("system takes a held press (another app opened): cancelled, not clicked, no stuck press", gotCancel && noAct && clean && isOpen(),
-                 "cancel lines=\(newL.count) \(newL.first.map { String($0.prefix(160)) } ?? "none") clicked=\(!noAct) toolbar state=\(td) open=\(isOpen())")
+                 "request->cancel=\(irLat) (hold 20000ms) cancel lines=\(newL.count) \(newL.first.map { String($0.prefix(160)) } ?? "none") clicked=\(!noAct) toolbar state=\(td) open=\(isOpen())")
             tool1("pen", "after a cancelled press: same button works with one tap") { tool().hasPrefix("ink") }
         }
 

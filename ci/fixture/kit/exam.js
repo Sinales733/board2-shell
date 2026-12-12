@@ -137,11 +137,12 @@
        分块失败退回一张图的老做法。总预算按块数加（每块 2 秒，最多 120 秒）；取消钮照旧能停；遮罩上多一行第几块 / 共几块（ui.exam.tileWait）。
      2 圈选记纸面坐标：长纸的圈选浮层把分块竖着排开（每块一张图，块之间空一点），框只能落在一块里（落在两块上按重叠多的那块收进去）；
        存 sel.pp = [X0, Y0, X1, Y1]（纸面坐标，按那一块导出时的 box 换算），x / y / w / h / iw / ih / pr 照旧按"那一块的图"写（老代码看得懂）。
-       交卷按 pp 四周留 40 重新导出一张（1.25 像素 / 纸面单位，最长边 2500；圈的块比一块还大就再切块），crop 是 pp 在这张图里的位置，另带 cropBox = pp；
+       交卷按 pp 原样重新导出一张（不留边；1.25 像素 / 纸面单位，最长边 2500；圈的块比一块还大就再切块），另带 cropBox = pp；
+       crop = 交的这张在整张草稿图上的位置（比例；整张 = 这页笔迹 bounds 四周留 40 的范围），和改前"圈的那块在整张图上的位置"同义。（v14 交审时是 pp 四周留 40、crop 写成 pp 在这张图里的位置，v15 改成现在这样）
        圈完再往框外写，纸面坐标不变，不会对不上。短纸照旧（pr + 比例裁）；圈的时候是短纸、后来写长了的，按 pr 和比例换成纸面坐标照样重导（不再整张带 lost）。
        圈过的那页导出是空的（擦光了）：整张（长纸是总览 + 分块）带 lost。
-     3 上传（upload）：带分块的先逐块 POST /exam/img {run, id, tile: i, dv: null, data, w, h, box, pg}，再 POST 总览带 tiles: [{i, w, h}]（"提交"）；
-       电脑回 409 missTiles 补传缺的几块再提交一次；分块被拒（413 等）缩到 1600 再试，还不行只交总览带 tilesMiss。
+     3 上传（upload）：带分块的先逐块 POST /exam/img?tile=<i> {run, id, tile: i, dv: null, data, w, h, box, pg}，再 POST 总览带 tiles: [{i, w, h}]（"提交"）；
+       电脑回 409 missTiles 补传缺的几块再提交一次；分块被拒（413 等）缩到 1600 再试，还不行只交总览带 tilesMiss。回应怎么认见 v15 第 1 条、v16。
        dv: null 是给没重启的老 server.py 的：老的一看到 dv 字段就走草稿页那条路，在写任何东西之前回 400 / 409（不会把分块当成整题的图收下、推进判卷）；
        新的先认 tile，回复里一定带 tile。回复里没有 tile = 老服务端：这题只交总览（和以前一样一张图），不丢图、不记 fail。
      4 成绩单、回看里点缩略图：大图依次是总览和每一块（GET /exam/img 多带 tile=i；电脑那份 pics[题号].tiles）。
@@ -156,6 +157,8 @@
      5 cutPP 按 pp 原样导出（不再四周留 40，免得露出邻行）；crop 保持原意（交的这张在整张草稿图上的位置，整张 = bounds 留 40 的范围），另带 cropBox = pp。
      6 只交了看得见那块（part）的图带 part: true，判卷材料写明。
      7 成绩单 paintCard：画出来的和上次一字不差就不动 DOM（后台补传、轮询回来都会重画，整排换掉时正好点下去的那一下会丢）。
+   v16（2026-12-12，复审后）：带 tile 的 500 是电脑一时出错（文件锁等满、存盘换名失败），不再直接算这块不收：
+     头一回当没连上，这题这轮停、下一轮重传；同一块连着 2 轮都是 500 才算不收（再缩到 1600 试一次，还不行记缺块）。中间别的回应把次数清零。
 */
 (function () {
   'use strict';
@@ -958,7 +961,7 @@
     const tileSt = (y) => {
       const o = y.data && typeof y.data === 'object' ? y.data : null;
       if (o && o.offline) return 'off';
-      if (o && 'tile' in o) return y.ok ? 'ok' : y.status === 503 || o.retry ? 'off' : y.status === 409 || y.status === 404 ? 'stop' : 'no';
+      if (o && 'tile' in o) return y.ok ? 'ok' : y.status === 503 || o.retry ? 'off' : y.status === 409 || y.status === 404 ? 'stop' : y.status === 500 ? 'e500' : 'no';   // v16：带 tile 的 500 是电脑一时出错（锁等满、换名失败），先不算不收
       if (!y.status || [502, 503, 504].includes(y.status)) return 'off';
       if (o && [400, 404, 409, 415].includes(y.status)) return 'old';
       return 'no';
@@ -971,9 +974,10 @@
         if (!k.data) return 'recut';
         const b = { run, id, tile: k.i, dv: null, data: k.data, w: k.w, h: k.h, box: k.box, pg: p.pg || undefined };
         let st = tileSt(await api('exam/img?tile=' + k.i, b));
+        if (st === 'e500') { k.e5 = (k.e5 || 0) + 1; if (k.e5 < 2) return 'off'; st = 'no'; } else k.e5 = 0;   // v16 复审 2：同一块连着 2 轮 500 才算不收，头一回当没连上、下一轮重传
         if (st === 'no') {   // 这块太大 / 不认：缩小重压再试一次
           const q = await jpeg(k.data, 1600).catch(() => null);
-          if (q) { st = tileSt(await api('exam/img?tile=' + k.i, Object.assign({}, b, q))); if (st === 'ok') Object.assign(k, q); }
+          if (q) { st = tileSt(await api('exam/img?tile=' + k.i, Object.assign({}, b, q))); if (st === 'ok') Object.assign(k, q); if (st === 'e500') st = 'no'; }
         }
         if (st === 'ok') { k.up = true; k.data = null; p.tMiss = p.tMiss.filter((v) => v !== k.i); continue; }   // v15 审查 4：传上了就放掉这块的图（只留尺寸）
         if (st === 'no') { if (!p.tMiss.includes(k.i)) p.tMiss.push(k.i); continue; }   // 还是不收：这块记缺，总览照传
