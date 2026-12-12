@@ -212,11 +212,11 @@ GHOST_STEPS = ["open 2009-01 (one tap): blank paper, canvas not renewed",
                "switch back to blank 2009-01: canvas not renewed", "write 4 strokes on 2009-01",
                "pixel check sees the strokes (zone differs from blank 2009-01)",
                "close, switch to 2009-02 by real taps, open: id 2009-02, 0 strokes",
-               "canvas renewed before it was shown (ghost guard logged)",
+               "canvas renewed before it was shown (ghost guard logged), no edit menu on it",
                "no ghost: zone where 2009-01's strokes were matches blank 2009-02",
-               "switch back to 2009-01: renewed again, same strokes point by point, old draft view follows canvas",
+               "switch back to 2009-01: not renewed (new canvas only showed blank paper), same strokes point by point, view follows canvas",
                "renewed canvas: write a stroke", "renewed canvas: toolbar eraser then pen", "renewed canvas: toolbar undo removes that stroke",
-               "close and reopen same paper: renewed, strokes kept", "ink log: renewed exactly 3 times, no 'ghost suspect' line"]
+               "close and reopen same paper: renewed, strokes kept, no edit menu", "ink log: renewed exactly 2 times, no 'ghost suspect' line"]
 
 
 def list_check(fname, label, want):

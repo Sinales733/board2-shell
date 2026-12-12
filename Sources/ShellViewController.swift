@@ -1060,6 +1060,9 @@ extension ShellViewController {
                 InkDiag.shared.log("test cmd post: not a JSON object"); break
             }
             webView.evaluateJavaScript(ShellViewController.snapReplyHook + "try{webkit.messageHandlers.b2ink.postMessage(\(s))}catch(e){};0", completionHandler: nil)
+        case "nudgeoff":
+            // testGhost 用：关掉网页 draft.js v22 那套"放大 5% 再推回"（localStorage b2inkNudge = '0'），残影修没修好只看 App 换画布
+            webView.evaluateJavaScript("try{localStorage.setItem('b2inkNudge','0')}catch(e){};0", completionHandler: nil)
         case "finger":
             // on = 强制手指也写（模拟器没有笔）；auto = 跟工具条的手指书写开关走
             ink?.testFinger(parts.count > 1 && parts[1] == "on" ? true : nil)

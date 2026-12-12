@@ -91,7 +91,7 @@ final class InkLayer: NSObject {
     /// snap：1.9 起能把一道题的新笔迹导出成图（问答面板的"带上草稿纸"，kit/draft.js v13 据此才出按钮）。
     /// snapRect：1.10 起 snap 认 rect / scale（按纸面范围导出），回复带 box / bounds / part / scale。
     /// ghostFix：1.10 起 App 自己保证打开纸时画布上没有上一张纸的残影（renewCanvas），网页不用再推缩放。
-    /// 约定写在 .claude/tmp/snapbig/contract.md。v 没升（网页拿 v ≥ 4 判断藏自己的按钮，不受影响）。
+    /// 消息约定的完整说明给写网页的人另有一份（不在本仓库）。v 没升（网页拿 v ≥ 4 判断藏自己的按钮，不受影响）。
     static let flagScript = "window.B2Native = Object.assign(window.B2Native || {}, { ink: true, v: 4, snap: true, snapRect: true, ghostFix: true });"
         // 1.8 起手指默认只挪纸：第一次打开 1.8 时把网页工具条记着的"手指书写"关掉（1.7 时可能为了能写字打开过），只做一次
         + "try{if(!localStorage.getItem('b2fingerReset18')){var u=JSON.parse(localStorage.getItem('b2draftUI')||'{}');u.finger=false;"
@@ -437,7 +437,7 @@ final class InkLayer: NSObject {
         ])
     }
 
-    /// 换纸残影的根治（1.10）。推断的病因（.claude/tmp/examux/bug/patch.md）：收纸时同一拍里先清空画布再藏起来，PencilKit 异步重画的瓦片来不及画上"空"；
+    /// 换纸残影的根治（1.10）。推断的病因（网页那边排查这个毛病时的分析）：收纸时同一拍里先清空画布再藏起来，PencilKit 异步重画的瓦片来不及画上"空"；
     /// 换到别的纸再打开时，藏着时换的笔迹（读盘开头的空画）PencilKit 不一定重画，旧瓦片就露出来。
     /// 做法：打开（露出画布）之前，这块画布显示过笔迹、藏着期间又换过笔迹 → 换一块全新的画布（旧瓦片跟着旧画布整个扔掉），再露出来。
     /// 换不了（上一张纸刚抬的那一笔还没交到画布上，换了会丢那一笔）：不换，记一行 "ghost suspect"（自检日志，电脑上 data/inklog 里搜得到）。
@@ -508,6 +508,8 @@ final class InkLayer: NSObject {
         MainBeat.start()
         ghostGuard()
         removeEditMenus()
+        // 换过画布时 PencilKit 可能在之后的布局里才挂上编辑菜单的交互：下一拍再摘一次
+        DispatchQueue.main.async { [weak self] in self?.removeEditMenus() }
         canvas.isHidden = false
         if !canvas.drawing.strokes.isEmpty { canvasHadInk = true }
         tellWebView()
@@ -904,7 +906,7 @@ final class InkLayer: NSObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in self?.snap(body, since: since) }
             return
         }
-        let maxPx = CGFloat(min(max((body["max"] as? Double) ?? 2000, 200), 2500))
+        let maxPx = CGFloat(min(max(InkLayer.jsNumber(body["max"]) ?? 2000, 200), 2500))   // 不是数（含 true / false、NaN、无穷）= 没给
         let size = canvas.bounds.size
         if sid == id && loaded {
             let z = canvas.zoomScale, off = canvas.contentOffset
