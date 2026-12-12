@@ -25,7 +25,8 @@ final class InkLayer: NSObject {
     static let origin: CGFloat = 50_000
     static let contentSide: CGFloat = 100_000
 
-    let canvas = InkCanvas()
+    /// 1.10 起不是一直同一块：换纸残影的根治（renewCanvas）会在画布藏着时换一块新的。外面只读，别存它的引用
+    private(set) var canvas = InkCanvas()
     let toggle = DraftToggle()
     private weak var host: UIView?
     private weak var webView: WKWebView?
@@ -78,9 +79,20 @@ final class InkLayer: NSObject {
     /// 测试用：强制手指也写（模拟器里写字用），nil = 跟网页工具条的手指书写开关走
     private var testFingerOverride: Bool?
 
+    /// 换纸残影（1.10）：这块画布建好以后显示过笔迹没有（有过非空的笔迹就算）
+    private var canvasHadInk = false
+    /// 这块画布上次藏起来以后，有没有在藏着的时候换过笔迹（换纸读盘时 load-start / no-question 都会换）
+    private var changedWhileHidden = false
+    /// 第几块画布（启动时那块是 1）；最近一次打开时残影检查的结论（截图模式状态文件用）
+    private var canvasSerial = 1
+    private var ghostInfo: [String: Any] = [:]
+
     /// 在页面最开头告诉网页：这里有原生笔迹，draft.js 据此不显示自己的工具条、不碰触摸。
     /// snap：1.9 起能把一道题的新笔迹导出成图（问答面板的"带上草稿纸"，kit/draft.js v13 据此才出按钮）。
-    static let flagScript = "window.B2Native = Object.assign(window.B2Native || {}, { ink: true, v: 4, snap: true });"
+    /// snapRect：1.10 起 snap 认 rect / scale（按纸面范围导出），回复带 box / bounds / part / scale。
+    /// ghostFix：1.10 起 App 自己保证打开纸时画布上没有上一张纸的残影（renewCanvas），网页不用再推缩放。
+    /// 约定写在 .claude/tmp/snapbig/contract.md。v 没升（网页拿 v ≥ 4 判断藏自己的按钮，不受影响）。
+    static let flagScript = "window.B2Native = Object.assign(window.B2Native || {}, { ink: true, v: 4, snap: true, snapRect: true, ghostFix: true });"
         // 1.8 起手指默认只挪纸：第一次打开 1.8 时把网页工具条记着的"手指书写"关掉（1.7 时可能为了能写字打开过），只做一次
         + "try{if(!localStorage.getItem('b2fingerReset18')){var u=JSON.parse(localStorage.getItem('b2draftUI')||'{}');u.finger=false;"
         + "localStorage.setItem('b2draftUI',JSON.stringify(u));localStorage.setItem('b2fingerReset18','1');}}catch(e){}"
@@ -99,30 +111,12 @@ final class InkLayer: NSObject {
         self.webView = webView
         super.init()
 
-        canvas.backgroundColor = .clear
-        canvas.isOpaque = false
-        canvas.isHidden = true
+        InkLayer.setUpCanvas(canvas)
         canvas.drawingPolicy = .pencilOnly
-        canvas.showsVerticalScrollIndicator = false
-        canvas.showsHorizontalScrollIndicator = false
-        canvas.contentInsetAdjustmentBehavior = .never
-        canvas.bouncesZoom = false
-        canvas.bounces = false
-        canvas.minimumZoomScale = 0.05
-        canvas.maximumZoomScale = 30
-        canvas.contentSize = CGSize(width: InkLayer.contentSide, height: InkLayer.contentSide)
-        canvas.contentOffset = CGPoint(x: InkLayer.origin, y: InkLayer.origin)
         canvas.tool = PKInkingTool(.pen, color: InkLayer.defaultInk, width: 2.4)
         canvas.delegate = self
-        canvas.accessibilityIdentifier = "b2inkCanvas"
-        canvas.translatesAutoresizingMaskIntoConstraints = false
         host.insertSubview(canvas, aboveSubview: webView)
-        NSLayoutConstraint.activate([
-            canvas.topAnchor.constraint(equalTo: host.topAnchor),
-            canvas.bottomAnchor.constraint(equalTo: host.bottomAnchor),
-            canvas.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-            canvas.trailingAnchor.constraint(equalTo: host.trailingAnchor)
-        ])
+        InkLayer.pin(canvas, to: host)
         maskLayer.fillRule = .evenOdd   // 路径里已经没有重叠的洞了，两种规则结果一样
         // 启动时（画布一定是空的）先给画布换一次位图橡皮再换回笔：冷启动后第一次换橡皮、画布上又有笔画时，PencilKit 要卡 1.7–3.9 秒
         // （云端诊断 r29-diag：不预热冷启动第一次 1721ms；空画布上预热只要 2–12ms，之后换橡皮 3–4ms）。诊断变体 nowarm 关掉它
@@ -415,11 +409,107 @@ final class InkLayer: NSObject {
         InkDiag.shared.log("eraser warm at \(whereName) took \(ms)ms strokes=\(canvas.drawing.strokes.count)")
     }
 
+    /// 画布的固定设置（启动时那块和 renewCanvas 换上的新画布都走这里，两边不会差一项）
+    private static func setUpCanvas(_ c: InkCanvas) {
+        c.backgroundColor = .clear
+        c.isOpaque = false
+        c.isHidden = true
+        c.showsVerticalScrollIndicator = false
+        c.showsHorizontalScrollIndicator = false
+        c.contentInsetAdjustmentBehavior = .never
+        c.bouncesZoom = false
+        c.bounces = false
+        c.minimumZoomScale = 0.05
+        c.maximumZoomScale = 30
+        c.contentSize = CGSize(width: InkLayer.contentSide, height: InkLayer.contentSide)
+        c.contentOffset = CGPoint(x: InkLayer.origin, y: InkLayer.origin)
+        c.accessibilityIdentifier = "b2inkCanvas"
+        c.translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    /// 画布铺满根视图
+    private static func pin(_ c: UIView, to host: UIView) {
+        NSLayoutConstraint.activate([
+            c.topAnchor.constraint(equalTo: host.topAnchor),
+            c.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            c.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            c.trailingAnchor.constraint(equalTo: host.trailingAnchor)
+        ])
+    }
+
+    /// 换纸残影的根治（1.10）。推断的病因（.claude/tmp/examux/bug/patch.md）：收纸时同一拍里先清空画布再藏起来，PencilKit 异步重画的瓦片来不及画上"空"；
+    /// 换到别的纸再打开时，藏着时换的笔迹（读盘开头的空画）PencilKit 不一定重画，旧瓦片就露出来。
+    /// 做法：打开（露出画布）之前，这块画布显示过笔迹、藏着期间又换过笔迹 → 换一块全新的画布（旧瓦片跟着旧画布整个扔掉），再露出来。
+    /// 换不了（上一张纸刚抬的那一笔还没交到画布上，换了会丢那一笔）：不换，记一行 "ghost suspect"（自检日志，电脑上 data/inklog 里搜得到）。
+    private func ghostGuard() {
+        let k = id.map { InkStore.key($0) } ?? "nil", n = canvas.drawing.strokes.count
+        defer { changedWhileHidden = false }
+        guard canvasHadInk && changedWhileHidden else {
+            ghostInfo = ["renewed": false, "need": false, "id": k, "canvas": canvasSerial]
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let late = lateStroke, now > late.until { lateStroke = nil }   // 3 秒等晚到那一笔的窗口过了（和 canvasViewDrawingDidChange 里的规矩一样）
+        var why = ""
+        if pendingStroke { why = "a stroke on the last paper is still being committed" }
+        else if let late = lateStroke { why = "waiting for a late stroke of \(InkStore.key(late.id))" }
+        else if host == nil { why = "no host view" }
+        if !why.isEmpty {
+            InkDiag.shared.log("ghost suspect: \(k) opened on a canvas that showed other ink and changed while hidden; not renewed (\(why)) strokes=\(n)")
+            ghostInfo = ["renewed": false, "need": true, "suspect": why, "id": k, "canvas": canvasSerial]
+            return
+        }
+        let ms = renewCanvas()
+        InkDiag.shared.log("ghost guard: canvas renewed before showing \(k) (#\(canvasSerial), took \(ms)ms) strokes=\(canvas.drawing.strokes.count)")
+        ghostInfo = ["renewed": true, "need": true, "id": k, "canvas": canvasSerial, "ms": ms]
+    }
+
+    /// 换一块全新的画布（只在画布藏着时调）：笔迹、取景窗、工具、画画规则、昼夜、让出区、遮罩、手势记录照搬，旧画布从视图上拿掉、扔掉。
+    /// 不报 update、不报取景窗（网页按 update 次数认"读完这张纸"，换画布不能多报一次）；撤销记录收纸时已经清了（closeUI），不用搬。
+    /// 返回用了多少毫秒。
+    private func renewCanvas() -> Int {
+        guard let host = host else { return -1 }
+        let t0 = ProcessInfo.processInfo.systemUptime
+        let old = canvas, c = InkCanvas()
+        InkLayer.setUpCanvas(c)
+        c.drawingPolicy = old.drawingPolicy
+        c.overrideUserInterfaceStyle = old.overrideUserInterfaceStyle
+        c.passRects = old.passRects
+        // 新画布空着的时候先换一次位图橡皮再换回来（同启动时的预热：空画布上只要几毫秒，免得以后第一次换橡皮时卡）
+        c.tool = cachedTool("eraser")
+        c.tool = old.tool
+        settingDrawing = true
+        c.drawing = old.drawing
+        settingDrawing = false
+        c.frame = old.frame   // 约束算出来的也是这个大小；先摆好，搬缩放和偏移时滚动视图按它夹偏移
+        old.delegate = nil
+        old.drawingGestureRecognizer.removeTarget(self, action: #selector(drawingGesture(_:)))
+        old.layer.mask = nil
+        host.insertSubview(c, aboveSubview: old)   // 层次不变：还在网页上面、开关按钮下面
+        InkLayer.pin(c, to: host)
+        old.removeFromSuperview()
+        c.delegate = self
+        c.layer.mask = maskLayer
+        c.drawingGestureRecognizer.addTarget(self, action: #selector(drawingGesture(_:)))
+        canvas = c
+        // 搬缩放和内容偏移：和 setView 同一个做法（挂着代理、applyingView 挡住回调里的 tellWebView，不多报取景窗）
+        applyingView = true
+        if abs(c.zoomScale - old.zoomScale) > 1e-9 { c.setZoomScale(old.zoomScale, animated: false) }
+        c.contentOffset = old.contentOffset
+        applyingView = false
+        canvasSerial += 1
+        canvasHadInk = !c.drawing.strokes.isEmpty
+        applyMask()
+        return Int((ProcessInfo.processInfo.systemUptime - t0) * 1000)
+    }
+
     private func openUI() {
         InkDiag.shared.touchLogging = true
         MainBeat.start()
+        ghostGuard()
         removeEditMenus()
         canvas.isHidden = false
+        if !canvas.drawing.strokes.isEmpty { canvasHadInk = true }
         tellWebView()
         tellUndo()
         InkDiag.shared.log("canvas open strokes=\(canvas.drawing.strokes.count) tool=\(InkLayer.toolName(canvas.tool)) policy=\(canvas.drawingPolicy.rawValue)")
@@ -602,6 +692,8 @@ final class InkLayer: NSObject {
         MainBeat.time("setDrawing-\(why)") { canvas.drawing = d }
         lastCount = d.strokes.count
         settingDrawing = false
+        if canvas.isHidden { changedWhileHidden = true }   // 1.10 换纸残影：藏着时换过笔迹，下次露出前要换新画布（ghostGuard）
+        if !d.strokes.isEmpty { canvasHadInk = true }
     }
 
     /// 画布内容变了（写、擦、撤销重做、合并）：一律记脏、过一会儿存。
@@ -749,16 +841,64 @@ final class InkLayer: NSObject {
     /// 浅色外观下 PKDrawing.image(from:scale:) 画（墨是深色的），铺白底；最长边 ≤ max（网页给的 max 夹在 200–2500）、最多放大 3 倍；
     /// 出图用标准色域（preferredRange = .standard，不出广色域 / HDR 的图）；JPEG 0.85。
     /// 画和编码在后台队列（WWDC19 Introducing PencilKit：PKDrawing 是值类型，可以在后台队列出图，performAsCurrent 选浅色 / 深色）。
+    /// 1.10：多认 rect（纸面 [x0, y0, x1, y1]）和 scale（像素 / 纸面单位，夹在 0.25–3）——给了 rect 就直接导这一块（不走 3000 那套、不管纸开没开、不碰取景窗、不留边），
+    /// rect 里一笔都没有回 empty；最长边超过 max 时按 max 缩。回复多带 box（图在纸面上的确切范围，失败 null）、bounds（这页全部新笔迹的范围，没有 null）、
+    /// part（走了"只取看得见的那块"为 true）、scale（实际用的缩放）；why = 'error' 时带 err（'id' / 'rect' / 'render'）。不给 rect 时取哪块、怎么缩和 1.9 一模一样。
     private static let snapPad: CGFloat = 40, snapBig: CGFloat = 3000, snapUp: CGFloat = 3
+    private static let snapScaleMin: CGFloat = 0.25, snapScaleMax: CGFloat = 3
     private let snapQueue = DispatchQueue(label: "board2.ink.snap", qos: .userInitiated)
     /// 截图模式：导出过几张、最近一张的情况（状态文件 native.snap；图另存 <名字>.snap-<n>.jpg）
     private var snapCount = 0
     private var lastSnap: [String: Any] = [:]
 
+    /// 网页指定的范围：rect 是画布内容坐标（纸面 + origin），box 是原样的纸面四个数（回复里带回），scale 已经夹过（没给为 nil）
+    struct SnapWant { let rect: CGRect; let box: [Double]; let scale: CGFloat? }
+
+    /// 一个 JS 传来的数：是数（不是 true / false）、有限，才要
+    static func jsNumber(_ v: Any?) -> Double? {
+        guard let n = v as? NSNumber, CFGetTypeID(n as CFTypeRef) != CFBooleanGetTypeID() else { return nil }
+        let d = n.doubleValue
+        return d.isFinite ? d : nil
+    }
+
+    /// rect：正好 4 个有限数、x1 > x0、y1 > y0，否则 nil
+    static func snapWant(rect raw: Any, scale rawScale: Any?) -> SnapWant? {
+        guard let a = raw as? [Any], a.count == 4 else { return nil }
+        let v = a.compactMap { jsNumber($0) }
+        guard v.count == 4, v[2] > v[0], v[3] > v[1] else { return nil }
+        let o = Double(origin)
+        let r = CGRect(x: v[0] + o, y: v[1] + o, width: v[2] - v[0], height: v[3] - v[1])
+        guard usable(r) else { return nil }
+        var s: CGFloat?
+        if let x = jsNumber(rawScale), x > 0 { s = min(max(CGFloat(x), snapScaleMin), snapScaleMax) }
+        return SnapWant(rect: r, box: v, scale: s)
+    }
+
+    /// 画布内容坐标的矩形 → 纸面 [x0, y0, x1, y1]
+    static func paperBox(_ r: CGRect) -> [Double] {
+        let o = Double(origin)
+        return [Double(r.minX) - o, Double(r.minY) - o, Double(r.maxX) - o, Double(r.maxY) - o]
+    }
+
+    /// 这页全部新笔迹的范围（纸面坐标）；没有笔迹（或范围算不出来）为 nil
+    static func paperBounds(_ d: PKDrawing) -> [Double]? {
+        let b = d.bounds
+        guard !d.strokes.isEmpty, usable(b) else { return nil }
+        return paperBox(b)
+    }
+
     private func snap(_ body: [String: Any], since: TimeInterval) {
         let req: Any = body["req"] ?? NSNull()
         let rid: Any = body["id"] ?? NSNull()
-        guard let sid = body["id"] as? String, !sid.isEmpty else { snapReply(req, rid, ["ok": false, "why": "error"], info: ["note": "no id"]); return }
+        guard let sid = body["id"] as? String, !sid.isEmpty else { snapReply(req, rid, ["ok": false, "why": "error", "err": "id"], info: ["note": "no id"]); return }
+        var want: SnapWant?
+        if let raw = body["rect"], !(raw is NSNull) {
+            guard let w = InkLayer.snapWant(rect: raw, scale: body["scale"]) else {
+                snapReply(req, sid, ["ok": false, "why": "error", "err": "rect"], info: ["note": "bad rect \(String(describing: raw).prefix(80))"])
+                return
+            }
+            want = w
+        }
         // 刚抬笔、这一笔还没交到画布上：等它（最多 300 毫秒），图里要有这一笔
         if pendingStroke && sid == id && ProcessInfo.processInfo.systemUptime - pendingSince < 0.3 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in self?.snap(body, since: since) }
@@ -769,7 +909,7 @@ final class InkLayer: NSObject {
         if sid == id && loaded {
             let z = canvas.zoomScale, off = canvas.contentOffset
             let vis = CGRect(x: off.x / z, y: off.y / z, width: size.width / z, height: size.height / z)
-            snapRender(canvas.drawing, visible: vis, maxPx: maxPx, req: req, id: sid, since: since, mode: "open")
+            snapRender(canvas.drawing, visible: vis, want: want, maxPx: maxPx, req: req, id: sid, since: since, mode: "open")
             return
         }
         // 草稿纸收着（或这道题还在读盘）：读本机存的那份（本机没有就只读地看一眼电脑上的 pk_ 那份），不写任何东西
@@ -779,7 +919,7 @@ final class InkLayer: NSObject {
             var d = local?.drawing ?? PKDrawing()
             if let p = partial, !p.strokes.isEmpty { d = InkStore.merge(d, p) }
             let vis = InkLayer.visibleRect(local?.view, size: size)
-            self.snapRender(d, visible: vis, maxPx: maxPx, req: req, id: sid, since: since, mode: from)
+            self.snapRender(d, visible: vis, want: want, maxPx: maxPx, req: req, id: sid, since: since, mode: from)
         }
     }
 
@@ -798,28 +938,40 @@ final class InkLayer: NSObject {
         !r.isNull && !r.isEmpty && !r.isInfinite && r.minX.isFinite && r.minY.isFinite && r.width.isFinite && r.height.isFinite
     }
 
-    /// 取哪块（画布内容坐标）；没有笔迹、或算出来的是空矩形，返回 nil（网页那头按 empty 处理）
-    static func snapRect(_ d: PKDrawing, visible vis: CGRect) -> CGRect? {
+    /// 取哪块（画布内容坐标）和是不是走了"只取看得见的那块"（part）；没有笔迹、或算出来的是空矩形，返回 nil（网页那头按 empty 处理）。取法和 1.9 一样
+    static func snapRect(_ d: PKDrawing, visible vis: CGRect) -> (rect: CGRect, part: Bool)? {
         let all = d.bounds
         guard let last = d.strokes.last, usable(all) else { return nil }
         let r = all.insetBy(dx: -snapPad, dy: -snapPad)
-        if max(r.width, r.height) <= snapBig { return r }
+        if max(r.width, r.height) <= snapBig { return (r, false) }
         let seen = d.strokes.map { $0.renderBounds }.filter { !$0.isNull && $0.intersects(vis) }
         if !seen.isEmpty {
             let b = seen.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -snapPad, dy: -snapPad).intersection(vis)
-            if usable(b) { return b }
+            if usable(b) { return (b, true) }
         }
         let lb = last.renderBounds
         guard usable(lb) else { return nil }
         let r2 = lb.insetBy(dx: -snapPad, dy: -snapPad)
-        return usable(r2) ? r2 : nil
+        return usable(r2) ? (r2, true) : nil
     }
 
-    private func snapRender(_ d: PKDrawing, visible vis: CGRect, maxPx: CGFloat, req: Any, id sid: String, since: TimeInterval, mode: String) {
-        guard let rect = InkLayer.snapRect(d, visible: vis) else {
-            snapReply(req, sid, ["ok": false, "why": "empty"], info: ["mode": mode, "strokes": d.strokes.count, "ms": Int((ProcessInfo.processInfo.systemUptime - since) * 1000)])
+    /// want 不为 nil：按网页给的范围导（1.10）；否则按 1.9 的取法（snapRect）
+    private func snapRender(_ d: PKDrawing, visible vis: CGRect, want: SnapWant?, maxPx: CGFloat, req: Any, id sid: String, since: TimeInterval, mode: String) {
+        let bounds: Any = InkLayer.paperBounds(d) ?? NSNull()
+        let pick: (rect: CGRect, part: Bool)?
+        if let w = want {
+            // rect 里有没有笔：按每一笔的外框（含笔宽）和 rect 相不相交算（和 1.9 认"看得见的那几笔"一样）
+            pick = d.strokes.contains { s in let b = s.renderBounds; return !b.isNull && b.intersects(w.rect) } ? (w.rect, false) : nil
+        } else {
+            pick = InkLayer.snapRect(d, visible: vis)
+        }
+        guard let picked = pick else {
+            snapReply(req, sid, ["ok": false, "why": "empty", "bounds": bounds],
+                      info: ["mode": mode, "strokes": d.strokes.count, "want": want != nil, "ms": Int((ProcessInfo.processInfo.systemUptime - since) * 1000)])
             return
         }
+        let rect = picked.rect, part = picked.part
+        let box: [Double] = want?.box ?? InkLayer.paperBox(rect)
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1
         fmt.opaque = true
@@ -828,7 +980,12 @@ final class InkLayer: NSObject {
         let n = d.strokes.count
         snapQueue.async { [weak self] in
             let side = max(rect.width, rect.height)
-            let scale = min(maxPx / side, InkLayer.snapUp)
+            let scale: CGFloat
+            if let s = want?.scale {
+                scale = side * s > maxPx ? maxPx / side : s   // 网页给的缩放算出来超过上限：按上限缩
+            } else {
+                scale = min(maxPx / side, InkLayer.snapUp)   // 1.9 的算法（不给 rect、或给了 rect 没给 scale）
+            }
             let w = max(1, min(Int(maxPx), Int((rect.width * scale).rounded()))), h = max(1, min(Int(maxPx), Int((rect.height * scale).rounded())))
             var ink: UIImage?
             UITraitCollection(userInterfaceStyle: .light).performAsCurrent { ink = d.image(from: rect, scale: scale) }
@@ -839,15 +996,16 @@ final class InkLayer: NSObject {
             }
             let jpg = out.jpegData(compressionQuality: 0.85), drew = ink != nil
             var info: [String: Any] = ["mode": mode, "strokes": n, "rect": [Double(rect.minX - InkLayer.origin), Double(rect.minY - InkLayer.origin), Double(rect.width), Double(rect.height)],
-                                       "scale": Double(scale), "bytes": jpg?.count ?? 0, "ms": Int((ProcessInfo.processInfo.systemUptime - since) * 1000)]
+                                       "scale": Double(scale), "want": want != nil, "bytes": jpg?.count ?? 0, "ms": Int((ProcessInfo.processInfo.systemUptime - since) * 1000)]
             if test, let jpg = jpg {
                 info["nonWhite"] = InkLayer.nonWhite(out)
                 info["jpg"] = jpg
             }
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                guard let jpg = jpg, drew else { self.snapReply(req, sid, ["ok": false, "why": "error"], info: info); return }
-                self.snapReply(req, sid, ["ok": true, "data": "data:image/jpeg;base64," + jpg.base64EncodedString(), "w": w, "h": h], info: info)
+                guard let jpg = jpg, drew else { self.snapReply(req, sid, ["ok": false, "why": "error", "err": "render", "bounds": bounds], info: info); return }
+                self.snapReply(req, sid, ["ok": true, "data": "data:image/jpeg;base64," + jpg.base64EncodedString(), "w": w, "h": h,
+                                          "box": box, "bounds": bounds, "part": part, "scale": Double(scale)], info: info)
             }
         }
     }
@@ -865,22 +1023,29 @@ final class InkLayer: NSObject {
         return Double(dark) / Double(max(1, w * h))
     }
 
+    /// 交回网页。1.10 起每个回复都带 box、bounds 两个键（失败时 box 为 null；bounds 没有笔迹 / 没读这页为 null），网页凭 'bounds' in o 认出是 1.10 的回复
     private func snapReply(_ req: Any, _ id: Any, _ result: [String: Any], info: [String: Any]) {
         var o = result
         o["req"] = req
         o["id"] = id
+        if o["box"] == nil { o["box"] = NSNull() }
+        if o["bounds"] == nil { o["bounds"] = NSNull() }
         var meta = info
         let jpg = meta.removeValue(forKey: "jpg") as? Data
         snapCount += 1
         meta["n"] = snapCount; meta["ok"] = result["ok"] ?? false; meta["why"] = result["why"] ?? NSNull()
         meta["w"] = result["w"] ?? 0; meta["h"] = result["h"] ?? 0; meta["at"] = InkStore.now()
+        // 1.10：回复里的新字段也记下（截图模式状态文件 native.snap，测试拿去对）
+        meta["req"] = req; meta["id"] = id; meta["box"] = o["box"] ?? NSNull(); meta["bounds"] = o["bounds"] ?? NSNull()
+        meta["part"] = o["part"] ?? NSNull(); meta["err"] = o["err"] ?? NSNull(); meta["replyScale"] = o["scale"] ?? NSNull()
         if let jpg = jpg, let dir = ShotMode.hostOut {
             let f = ShotMode.shotName + ".snap-\(snapCount).jpg"
             try? jpg.write(to: dir.appendingPathComponent(f))
             meta["file"] = f
         }
         if ShotMode.isOn { lastSnap = meta }
-        InkDiag.shared.log("snap #\(snapCount) ok=\(result["ok"] ?? false) why=\(result["why"] ?? "-") \(meta["w"] ?? 0)x\(meta["h"] ?? 0) mode=\(meta["mode"] ?? "?") strokes=\(meta["strokes"] ?? "?") bytes=\(meta["bytes"] ?? 0) took \(meta["ms"] ?? -1)ms")
+        InkDiag.shared.log("snap #\(snapCount) ok=\(result["ok"] ?? false) why=\(result["why"] ?? "-") \(meta["w"] ?? 0)x\(meta["h"] ?? 0) mode=\(meta["mode"] ?? "?") strokes=\(meta["strokes"] ?? "?") bytes=\(meta["bytes"] ?? 0) took \(meta["ms"] ?? -1)ms"
+                           + " rect=\((meta["want"] as? Bool) == true) part=\(o["part"] ?? "-") box=\(o["box"].map { "\($0)" } ?? "-")" + (o["err"].map { " err=\($0)" } ?? ""))
         webView?.callAsyncJavaScript("if (window.Kit && Kit.draft && Kit.draft.native && Kit.draft.native.snap) Kit.draft.native.snap(o);",
                                      arguments: ["o": o], in: nil, in: .page) { r in
             if case .failure(let e) = r { InkDiag.shared.log("snap reply js error \(e.localizedDescription)") }
@@ -949,7 +1114,11 @@ final class InkLayer: NSObject {
             prints.append(String(format: "%016llx-%d", h, pts.count))
         }
         let tf = toggle.frame
-        return ["count": canvas.drawing.strokes.count, "strokes": strokes, "prints": prints, "open": isOpen, "id": id ?? NSNull(),
+        // 1.10：每一笔的外框、整页范围（纸面坐标，testSnapRect 拿来算 rect 和期望的 box / bounds）；残影检查的结论、第几块画布（testGhost）
+        let pb: [[Double]] = canvas.drawing.strokes.map { s in let b = s.renderBounds; return InkLayer.usable(b) ? InkLayer.paperBox(b) : [] }
+        let paperB: Any = InkLayer.paperBounds(canvas.drawing) ?? NSNull()
+        let inHost = canvas.superview != nil && canvas.superview === host
+        var out: [String: Any] = ["count": canvas.drawing.strokes.count, "strokes": strokes, "prints": prints, "open": isOpen, "id": id ?? NSNull(),
                 "view": [Double(v.x), Double(v.y), Double(v.z)], "tool": InkLayer.toolName(canvas.tool),
                 "color": colorName, "canUndo": canvas.undoManager?.canUndo ?? false, "lastTap": lastTap, "canvasFR": canvas.isFirstResponder, "editMenus": editMenuCount, "editMenusRemoved": editMenusRemoved, "toolApply": lastToolApply, "lastRects": lastRects, "beat": MainBeat.running, "maskOverlapOK": maskOverlapOK(), "passOverlap": passOverlap, "warm": warmInfo, "variant": ShotVariant.name, "pencilLogged": InkDiag.shared.contains("pencil double tap -> web"), "mainGaps": MainBeat.gaps, "mainSlow": MainBeat.slow, "lastColor": lastStrokeColor(), "snap": lastSnap,
                 "webBtn": [Double(webBtn.minX), Double(webBtn.minY), Double(webBtn.width), Double(webBtn.height)], "covered": webBtnCovered,
@@ -960,6 +1129,8 @@ final class InkLayer: NSObject {
                 "webFrame": webView.map { [Double($0.frame.minX), Double($0.frame.minY), Double($0.frame.width), Double($0.frame.height)] } ?? [],
                 "toggle": [Double(tf.minX), Double(tf.minY), Double(tf.width), Double(tf.height)], "toggleHidden": toggle.isHidden,
                 "policy": canvas.drawingPolicy == .anyInput ? "anyInput" : (canvas.drawingPolicy == .pencilOnly ? "pencilOnly" : "default"), "lastTouchEnd": [Double(lastTouchEnd.x), Double(lastTouchEnd.y)], "log": InkDiag.shared.tail(30)]
+        out["pb"] = pb; out["paperBounds"] = paperB; out["ghost"] = ghostInfo; out["canvasN"] = canvasSerial; out["canvasInHost"] = inHost
+        return out
     }
 
     // MARK: - 自检（只在云端模拟器截图模式下用，题号都是测试用的，不碰真数据）
@@ -1055,6 +1226,7 @@ extension InkLayer: PKCanvasViewDelegate {
         // 抬笔（draw ended）到这一笔交到画布上的间隔，写进日志好量
         let gap = pendingStroke ? " after_draw_end_ms=\(Int((ProcessInfo.processInfo.systemUptime - pendingSince) * 1000))" : ""
         pendingStroke = false
+        if n > 0 { canvasHadInk = true }
         InkDiag.shared.log("strokes \(lastCount)->\(n) tool=\(InkLayer.toolName(canvasView.tool))" + gap)
         lastCount = n
         tellUndo()

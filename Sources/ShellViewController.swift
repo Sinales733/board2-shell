@@ -981,7 +981,7 @@ extension ShellViewController {
         if(window.__b2clicks===undefined){window.__b2clicks=0;window.__b2clk=0;document.addEventListener('pointerdown',function(){window.__b2clicks++;},true);document.addEventListener('click',function(e){if(e.isTrusted&&!(e.target.closest&&e.target.closest('#dtool')))window.__b2clk++;},false);}if(!window.__b2lc){window.__b2lc=[];document.addEventListener('click',function(e){var t=e.target,n=(t.id||t.className||t.tagName)+'';window.__b2lc.push(Math.round(performance.now())+':'+n.slice(0,30)+'@'+Math.round(e.clientX)+','+Math.round(e.clientY)+(e.isTrusted?'':'(synthetic)'));if(window.__b2lc.length>8)window.__b2lc.shift();},true);}
         var d=window.Kit&&Kit.draft,o=document.querySelector('.opt'),t=document.getElementById('dtool'),q=function(a){return t&&t.querySelector(a);};
         var cl=q('[data-a="clear"]'),su=q('.dsure');
-        return JSON.stringify({id:d&&d.D.id,open:d&&d.D.open,tool:d&&d.ui.tool,color:d&&d.ui.color,finger:d&&!!d.ui.finger,side:d&&d.ui.side,
+        return JSON.stringify({sr:window.__b2sr||null,flags:window.B2Native?{snapRect:B2Native.snapRect===true,ghostFix:B2Native.ghostFix===true}:null,id:d&&d.D.id,open:d&&d.D.open,tool:d&&d.ui.tool,color:d&&d.ui.color,finger:d&&!!d.ui.finger,side:d&&d.ui.side,
         V:d&&[d.V.x,d.V.y,d.V.z],W:innerWidth,H:innerHeight,q:window.Board2&&Board2.id,opt:r(o),clicks:window.__b2clicks,
         v2:d&&d.doc?d.doc.s.length:-1,clk:window.__b2clk,tag:r(document.getElementById('tag')),cells:{a:r(document.querySelector('#nv .pane:not(.out) .cell[data-id="2009-01"]')),b:r(document.querySelector('#nv .pane:not(.out) .cell[data-id="2009-02"]'))},drawer:!!(document.getElementById('drawer')&&document.getElementById('drawer').classList.contains('on')),lastClicks:window.__b2lc,toolEvs:window.__b2evs,toolClk:window.__b2toolclk,perf:window.__b2perf?{gaps:__b2perf.gaps,slow:__b2perf.slow}:null,aboveOn:['#fbp','#drawer','#sheet','#weak','#akPg','#akHere','.toast'].filter(function(k){var e=document.querySelector(k);return e&&e.classList.contains('on');}),stem:r(document.getElementById('stem')),dtoolShown:!!(t&&t.offsetWidth),dtool:r(t),draftBtn:r(document.getElementById('draftBtn')),
         clearSure:!!(cl&&cl.classList.contains('sure')),sureShown:!!(su&&su.classList.contains('on')),undoDisabled:!!(q('[data-a="undo"]')||{}).disabled,
@@ -1051,6 +1051,15 @@ extension ShellViewController {
             webView.evaluateJavaScript("try{var u=Kit.draft.ui;u.side='\(side)';localStorage.setItem('b2draftUI',JSON.stringify(u));dispatchEvent(new Event('resize'))}catch(e){};0", completionHandler: nil)
         case "askopen":
             webView.evaluateJavaScript("try{Kit.ask.open()}catch(e){};0", completionHandler: nil)
+        case "post":
+            // 1.10 测试（testSnapRect / testGhost）：从网页里原样发一条 b2ink 消息（走真的消息桥，数和数组的类型和网页发的一样），
+            // 发之前在 Kit.draft.native.snap 外面套一层，把 App 交回的每个回复（data 只记长度和开头）记进 window.__b2sr，状态文件里的 web.sr 能看到
+            let raw = c.dropFirst(k.count).trimmingCharacters(in: .whitespaces)
+            guard let d = raw.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d), o is [String: Any],
+                  let js = try? JSONSerialization.data(withJSONObject: o), let s = String(data: js, encoding: .utf8) else {
+                InkDiag.shared.log("test cmd post: not a JSON object"); break
+            }
+            webView.evaluateJavaScript(ShellViewController.snapReplyHook + "try{webkit.messageHandlers.b2ink.postMessage(\(s))}catch(e){};0", completionHandler: nil)
         case "finger":
             // on = 强制手指也写（模拟器没有笔）；auto = 跟工具条的手指书写开关走
             ink?.testFinger(parts.count > 1 && parts[1] == "on" ? true : nil)
@@ -1058,6 +1067,11 @@ extension ShellViewController {
             break
         }
     }
+
+    /// 测试用（只在 inktest 场景的 post 命令里注入）：App 每交回一个 snap 回复，网页这边记一份（不含图本身）
+    static let snapReplyHook = "(function(){var N=window.Kit&&Kit.draft&&Kit.draft.native;if(!N||N.__b2w)return;var f=N.snap;N.snap=function(o){try{var c={},k;"
+        + "for(k in o){if(k!=='data')c[k]=o[k];}c.dataLen=typeof o.data==='string'?o.data.length:-1;c.dataHead=typeof o.data==='string'?o.data.slice(0,23):null;"
+        + "var L=window.__b2sr=window.__b2sr||[];L.push(c);if(L.length>20)L.shift();}catch(e){}return f.apply(this,arguments);};N.__b2w=1;})();"
 
     /// 截图模式的隐形标签：UI 测试按 accessibilityIdentifier 找到它，label 变成 ready 就拍。
     fileprivate func setUpShotLabel() {
