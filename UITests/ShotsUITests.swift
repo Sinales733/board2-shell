@@ -962,6 +962,288 @@ final class ShotsUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
+    // MARK: - 1.10 按纸面范围导出（snap 的 rect / scale）
+
+    /// 横屏一遍，每一步只做一次、不重试。消息走真的消息桥：App 在网页里执行 webkit.messageHandlers.b2ink.postMessage(…)（测试命令 post），
+    /// 回复按 req 认：App 记的（状态文件 native.snap，图另存 snaprect-landscape.snap-<n>.jpg）和网页收到的（web.sr）都对。
+    /// 写 2 笔（真拖动）→ 按 rect 导：box = rect、大小 = rect × scale、图里的墨正好在那一笔的位置（用笔画首尾点和外框核，两个不同的 rect / scale 量到同一处）；
+    /// 不给 scale 按 1.9 的算法；空白处回 empty；不给 rect 和 1.9 一样（全部笔迹 + 40、最长边 2000、最多 3 倍）；坏 rect、没 id 回 error；
+    /// 导出不动笔迹和取景窗；挪到 5000 外再写一笔：不给 rect 回 part = true、只取看得见的那块，给 rect 一张图两头都有墨、按 max 缩到 2500；收起后按 rect 导读本机存的那份。
+    /// 结果写 snaprecttest.json（ci/check_selftest.py 按名单核对）。
+    func testSnapRect() {
+        _ = http("_online"); _ = http("_nodrafts")
+        let s = InkSession("snaprect-landscape", out: outDir, server: server, ori: .landscapeLeft, tag: "SNAPRECT")
+        s.launch(); s.cmd("resetall"); s.app.terminate(); s.launch()
+        _ = s.app.webViews.firstMatch.waitForExistence(timeout: 10)
+        let fl = s.web()["flags"] as? [String: Any] ?? [:]
+        s.step("flags snapRect and ghostFix set by the App", (fl["snapRect"] as? Bool) == true && (fl["ghostFix"] as? Bool) == true, "flags=\(fl)")
+
+        let tg = s.tapToggle()
+        let opened = s.until(3) { s.isOpen() }
+        s.settle(0.8)
+        s.step("open draft (one tap)", tg && opened, "tapped=\(tg) open=\(s.isOpen())")
+        s.cmd("finger on")
+        let (W, H) = s.wh()
+        let qid = s.native()["id"] as? String ?? ""   // 草稿纸的键（网页发 snap 时带的那个 id）
+        s.write("write stroke A", (W * 0.15, H * 0.30), (W * 0.30, H * 0.40))
+        s.write("write stroke B", (W * 0.55, H * 0.55), (W * 0.72, H * 0.68))
+        s.settle(1.5)
+        let pb = s.native()["pb"] as? [[Double]] ?? [], all = s.native()["paperBounds"] as? [Double] ?? []
+        let ends = s.paperEnds()
+        let prints0 = s.native()["prints"] as? [String] ?? [], view0 = s.native()["view"] as? [Double] ?? []
+        guard pb.count == 2, pb.allSatisfy({ $0.count == 4 }), all.count == 4, ends.count == 2 else {
+            s.step("rect around stroke A, scale 2: ok, box = rect, size = rect x 2, bounds = page, part false", false, "no stroke bounds pb=\(pb) all=\(all)")
+            s.finish(outDir.appendingPathComponent("snaprecttest.json")); return
+        }
+        let A = pb[0], B = pb[1]
+        func near(_ a: [Double]?, _ b: [Double], _ eps: Double = 1e-6) -> Bool { guard let a = a, a.count == b.count else { return false }; return zip(a, b).allSatisfy { abs($0 - $1) <= eps } }
+        func px(_ len: Double, _ sc: Double) -> Int { Int((len * sc).rounded()) }
+        /// 一张图里深色像素的外框换成纸面坐标（按回复的 box 和 w、h）
+        func inkPaper(_ snap: [String: Any]) -> [Double]? {
+            guard let f = snap["file"] as? String, let m = InkSession.measureInk(outDir.appendingPathComponent(f)), let ib = m.box,
+                  let bx = snap["box"] as? [Double], bx.count == 4, m.w > 0, m.h > 0 else { return nil }
+            let kx = (bx[2] - bx[0]) / Double(m.w), ky = (bx[3] - bx[1]) / Double(m.h)
+            return [bx[0] + Double(ib[0]) * kx, bx[1] + Double(ib[1]) * ky, bx[0] + Double(ib[2] + 1) * kx, bx[1] + Double(ib[3] + 1) * ky]
+        }
+        func inside(_ p: [Double], _ r: [Double], _ pad: Double) -> Bool { p[0] >= r[0] - pad && p[1] >= r[1] - pad && p[0] <= r[2] + pad && p[1] <= r[3] + pad }
+        func boxIn(_ a: [Double], _ r: [Double], _ pad: Double) -> Bool { a[0] >= r[0] - pad && a[1] >= r[1] - pad && a[2] <= r[2] + pad && a[3] <= r[3] + pad }
+        func sum(_ x: [String: Any]) -> String { "\(x.filter { !["rect", "at", "file"].contains($0.key) })" }
+
+        // ---- 只框住 A，scale 2 ----
+        let rA = [A[0] - 30, A[1] - 30, A[2] + 30, A[3] + 30]
+        let r1 = s.snap(9101, ["rect": rA, "scale": 2, "max": 2500])
+        let ok1 = (r1["ok"] as? Bool) == true && near(r1["box"] as? [Double], rA) && near(r1["bounds"] as? [Double], all) && (r1["part"] as? Bool) == false
+            && near([r1["replyScale"] as? Double ?? -1], [2]) && (r1["w"] as? Int) == px(rA[2] - rA[0], 2) && (r1["h"] as? Int) == px(rA[3] - rA[1], 2) && (r1["mode"] as? String) == "open"
+        s.step("rect around stroke A, scale 2: ok, box = rect, size = rect x 2, bounds = page, part false", ok1,
+               "rect=\(rA) want \(px(rA[2] - rA[0], 2))x\(px(rA[3] - rA[1], 2)) all=\(all) got \(sum(r1))")
+        let ink1 = inkPaper(r1)
+        let m1 = (r1["file"] as? String).flatMap { InkSession.measureInk(outDir.appendingPathComponent($0)) }
+        let endsIn = ink1.map { ib in inside(ends[0].a, ib, 3) && inside(ends[0].b, ib, 3) } ?? false
+        s.step("rect A image: ink where stroke A is (endpoints inside the ink box, ink inside its outline)",
+               m1 != nil && m1!.w == (r1["w"] as? Int ?? -1) && m1!.h == (r1["h"] as? Int ?? -1) && ink1 != nil && endsIn && boxIn(ink1!, A, 2),
+               "jpeg \(m1.map { "\($0.w)x\($0.h) nonWhite \(String(format: "%.4f", $0.nonWhite))" } ?? "nil") ink(paper)=\(ink1.map { $0.map { Int($0.rounded()) } } ?? []) stroke A outline=\(A.map { Int($0.rounded()) }) ends=\(ends[0])")
+        // 同一笔，换一个 rect（偏一边、留边不一样）和 scale：量到的墨在纸面上同一处
+        let rA2 = [A[0] - 50, A[1] - 80, A[2] + 10, A[3] + 40]
+        let r1b = s.snap(9102, ["rect": rA2, "scale": 1.5, "max": 2500])
+        let ink1b = inkPaper(r1b)
+        let same = ink1 != nil && ink1b != nil && zip(ink1!, ink1b!).allSatisfy { abs($0 - $1) <= 2 }
+        s.step("same stroke through another rect and scale lands on the same paper spot", (r1b["ok"] as? Bool) == true && near(r1b["box"] as? [Double], rA2) && same,
+               "first \(ink1.map { $0.map { String(format: "%.1f", $0) } } ?? []) second \(ink1b.map { $0.map { String(format: "%.1f", $0) } } ?? []) (tolerance 2 paper units: 1 pixel at scale 1.5 and 2 plus antialiasing) got \(sum(r1b))")
+
+        // ---- 只框住 B，不给 scale：按 1.9 的算法 min(max / 最长边, 3)，max 不给 = 2000 ----
+        let rB = [B[0] - 25, B[1] - 25, B[2] + 25, B[3] + 25]
+        let sideB = max(rB[2] - rB[0], rB[3] - rB[1]), sB = min(2000 / sideB, 3)
+        let r2 = s.snap(9103, ["rect": rB])
+        let ink2 = inkPaper(r2)
+        s.step("rect around stroke B, no scale: 1.9 scale rule, box = rect",
+               (r2["ok"] as? Bool) == true && near(r2["box"] as? [Double], rB) && near([r2["replyScale"] as? Double ?? -1], [sB], 1e-9)
+                && (r2["w"] as? Int) == px(rB[2] - rB[0], sB) && (r2["h"] as? Int) == px(rB[3] - rB[1], sB) && ink2 != nil && inside(ends[1].a, ink2!, 3) && inside(ends[1].b, ink2!, 3),
+               "want scale \(sB) \(px(rB[2] - rB[0], sB))x\(px(rB[3] - rB[1], sB)) ink(paper)=\(ink2.map { $0.map { Int($0.rounded()) } } ?? []) ends=\(ends[1]) got \(sum(r2))")
+
+        // ---- 空白处（所有笔迹下面）：empty ----
+        let n3 = s.lastSnap()["n"] as? Int ?? 0
+        let rE = [all[0], all[3] + 100, all[2], all[3] + 400]
+        let r3 = s.snap(9104, ["rect": rE, "scale": 2])
+        s.step("rect over blank paper: why empty, box null, bounds = page",
+               (r3["ok"] as? Bool) == false && (r3["why"] as? String) == "empty" && r3["box"] is NSNull && near(r3["bounds"] as? [Double], all) && r3["file"] == nil && (r3["n"] as? Int ?? 0) == n3 + 1,
+               "rect=\(rE) got \(sum(r3))")
+
+        // ---- 不给 rect：和 1.9 一样 ----
+        let rAll = [all[0] - 40, all[1] - 40, all[2] + 40, all[3] + 40]
+        let sideAll = max(rAll[2] - rAll[0], rAll[3] - rAll[1]), sAll = min(2000 / sideAll, 3)
+        let r4 = s.snap(9105, [:])
+        let w4 = r4["w"] as? Int ?? -9, h4 = r4["h"] as? Int ?? -9
+        // 1.9 的取法在画布内容坐标（纸面 + 50000）里算宽高，测试在纸面坐标里算：只差浮点末位，取整后最多差 1 像素
+        s.step("no rect: same as 1.9 (strokes + 40, max 2000, up to 3x), plus box / bounds / part false",
+               (r4["ok"] as? Bool) == true && near(r4["box"] as? [Double], rAll, 1e-6) && near(r4["bounds"] as? [Double], all) && (r4["part"] as? Bool) == false
+                && abs(w4 - px(rAll[2] - rAll[0], sAll)) <= 1 && abs(h4 - px(rAll[3] - rAll[1], sAll)) <= 1 && max(w4, h4) <= 2000 && (r4["mode"] as? String) == "open",
+               "want box \(rAll) scale \(sAll) \(px(rAll[2] - rAll[0], sAll))x\(px(rAll[3] - rAll[1], sAll)) got \(sum(r4))")
+        let sr = s.web()["sr"] as? [[String: Any]] ?? []
+        func page(_ req: Int) -> [String: Any] { sr.last { ($0["req"] as? Int) == req } ?? [:] }
+        let p4 = page(9105), p1 = page(9101), p3 = page(9104)
+        let pageOK = (p4["ok"] as? Bool) == true && (p4["id"] as? String) == qid && !qid.isEmpty && (p4["dataHead"] as? String) == "data:image/jpeg;base64," && (p4["dataLen"] as? Int ?? 0) > 100
+            && (p4["w"] as? Int) == w4 && (p4["h"] as? Int) == h4 && near(p4["box"] as? [Double], rAll, 1e-6) && near(p4["bounds"] as? [Double], all) && (p4["part"] as? Bool) == false && p4["scale"] is Double
+            && near(p1["box"] as? [Double], rA) && (p1["part"] as? Bool) == false
+            && (p3["ok"] as? Bool) == false && (p3["why"] as? String) == "empty" && p3["box"] is NSNull && near(p3["bounds"] as? [Double], all) && (p3["dataLen"] as? Int) == -1
+        s.step("page receives the new fields (box, bounds, part, scale) with the old ones", pageOK, "page got req 9105 \(p4) / 9101 \(p1) / 9104 \(p3)")
+
+        // ---- 坏 rect、没 id：error，不出图 ----
+        var bad: [String] = []
+        let badRects: [[String: Any]] = [["rect": [10, 10, 5, 20] as [Any]], ["rect": [1, 2, 3] as [Any]], ["rect": ["a", 0, 10, 10] as [Any]], ["rect": [true, 0, 10, 10] as [Any]]]
+        for (i, m) in badRects.enumerated() {
+            let r = s.snap(9110 + i, m)
+            if !((r["ok"] as? Bool) == false && (r["why"] as? String) == "error" && (r["err"] as? String) == "rect" && r["box"] is NSNull && r["bounds"] is NSNull && r["file"] == nil) { bad.append("\(m): \(sum(r))") }
+        }
+        let rN = s.snap(9119, ["rect": rA], noId: true)
+        if !((rN["ok"] as? Bool) == false && (rN["why"] as? String) == "error" && (rN["err"] as? String) == "id" && rN["file"] == nil) { bad.append("no id: \(sum(rN))") }
+        s.step("bad rects and missing id: why error, err rect / id, no image", bad.isEmpty, bad.isEmpty ? "5 requests all answered error" : bad.joined(separator: " | "))
+
+        let prints1 = s.native()["prints"] as? [String] ?? [], view1 = s.native()["view"] as? [Double] ?? []
+        s.step("rect snaps leave strokes and view untouched", prints1 == prints0 && view1 == view0 && s.isOpen(), "count \(prints0.count)->\(prints1.count) view \(view0)->\(view1)")
+
+        // ---- 挪到纸面 5000 外再写一笔：全部笔迹超过 3000 宽 ----
+        s.post(["k": "zoomTo", "x": -5000, "y": 0, "z": 1])
+        let moved = s.until(3) { abs(((s.native()["view"] as? [Double])?.first ?? 0) + 5000) < 0.5 }
+        s.write("write far stroke C (5000 to the right)", (W * 0.30, H * 0.25), (W * 0.48, H * 0.35), extra: "view moved=\(moved) \(s.native()["view"] ?? "nil")")
+        s.settle(1.5)
+        let pbC = s.native()["pb"] as? [[Double]] ?? [], allC = s.native()["paperBounds"] as? [Double] ?? [], v = s.native()["view"] as? [Double] ?? []
+        if pbC.count == 3, allC.count == 4, v.count == 3, moved {
+            let C = pbC[2], vis = [-v[0] / v[2], -v[1] / v[2], (W - v[0]) / v[2], (H - v[1]) / v[2]]
+            let r5 = s.snap(9120, ["max": 2500])
+            let b5 = r5["box"] as? [Double] ?? []
+            s.step("no rect, strokes wider than 3000: part true, box inside the visible window",
+                   allC[2] - allC[0] > 3000 && (r5["ok"] as? Bool) == true && (r5["part"] as? Bool) == true && b5.count == 4 && boxIn(b5, vis, 0.5) && boxIn(C, b5, 0.5) && near(r5["bounds"] as? [Double], allC),
+                   "all=\(allC.map { Int($0) }) visible=\(vis.map { Int($0) }) C=\(C.map { Int($0) }) got \(sum(r5))")
+            let rW = [allC[0] - 20, allC[1] - 20, allC[2] + 20, allC[3] + 20]
+            let sideW = max(rW[2] - rW[0], rW[3] - rW[1])
+            let r6 = s.snap(9121, ["rect": rW, "scale": 3, "max": 2500])
+            let ink6 = inkPaper(r6)
+            s.step("rect over all strokes, scale 3: capped at max 2500, box = rect, part false, both ends inked",
+                   (r6["ok"] as? Bool) == true && near(r6["box"] as? [Double], rW) && (r6["part"] as? Bool) == false && max(r6["w"] as? Int ?? 0, r6["h"] as? Int ?? 0) == 2500
+                    && near([r6["replyScale"] as? Double ?? -1], [2500 / sideW], 1e-9) && ink6 != nil && ink6![0] < A[2] && ink6![2] > C[0],
+                   "rect=\(rW.map { Int($0) }) want scale \(2500 / sideW) ink(paper)=\(ink6.map { $0.map { Int($0) } } ?? []) A=\(A.map { Int($0) }) C=\(C.map { Int($0) }) got \(sum(r6))")
+        } else {
+            s.step("no rect, strokes wider than 3000: part true, box inside the visible window", false, "far stroke not written: pb=\(pbC.count) all=\(allC) view=\(v) moved=\(moved)")
+            s.step("rect over all strokes, scale 3: capped at max 2500, box = rect, part false, both ends inked", false, "skipped")
+        }
+
+        // ---- 收起后按 rect 导：读本机存的那份 ----
+        let tc = s.tapToggle()
+        let closed = s.until(3) { (s.web()["open"] as? Bool) == false && (s.native()["open"] as? Bool) == false }
+        s.settle(1.0)
+        s.step("close draft (one tap)", tc && closed, "tapped=\(tc) closed=\(closed)")
+        let r7 = s.snap(9130, ["id": qid, "rect": rA, "scale": 2, "max": 2500])   // 收起后 App 这边题号已置空：id 照网页的做法带上这张纸的键
+        let ink7 = inkPaper(r7)
+        s.step("closed draft: rect snap reads the saved drawing, same image as when open",
+               (r7["ok"] as? Bool) == true && (r7["mode"] as? String) == "local" && near(r7["box"] as? [Double], rA) && (r7["w"] as? Int) == (r1["w"] as? Int) && (r7["h"] as? Int) == (r1["h"] as? Int)
+                && ink7 != nil && ink1 != nil && zip(ink7!, ink1!).allSatisfy { abs($0 - $1) <= 1 },
+               "open ink \(ink1.map { $0.map { String(format: "%.1f", $0) } } ?? []) closed ink \(ink7.map { $0.map { String(format: "%.1f", $0) } } ?? []) got \(sum(r7))")
+        s.finish(outDir.appendingPathComponent("snaprecttest.json"))
+    }
+
+    // MARK: - 1.10 换纸残影（ghostFix）
+
+    /// 横屏一遍（电脑上一份旧 v2 草稿都没有，纸上只有 App 的新笔迹）。换题全走真点（收起按钮、题号、抽屉里的题、打开按钮），每个动作只做一次。
+    /// 先在两道题上各打开一次白纸、各截一张（画布还没显示过笔迹：两次都不用换画布）；再在 2009-01 写 4 笔（真拖动）→ 换到 2009-02：
+    /// 打开前换过新画布（日志 ghost guard）、画布 0 笔、2009-01 写过字的那块屏幕和 2009-02 的白纸逐像素一样（差 > 8 级的像素一个都没有）。
+    /// 换回 2009-01（藏着时读进了 4 笔：又换一次）笔迹逐笔一样、取景窗对得上；在换过的画布上写字、点橡皮 / 笔、撤销都照常；
+    /// 收起再开同一页（收起时题号置空、笔迹清空：又换一次）笔迹不丢；整段日志里正好换了 3 次、没有一行 ghost suspect。
+    /// 模拟器里不一定复现得出 1.9 的残影，这一段至少保证：该换的时候换了、换画布不丢笔迹、不坏手势和撤销、换完纸上确实是空的。结果写 ghosttest.json。
+    func testGhost() {
+        _ = http("_online"); _ = http("_nodrafts")
+        let s = InkSession("ghosttest-landscape", out: outDir, server: server, ori: .landscapeLeft, tag: "GHOST")
+        s.launch(); s.cmd("resetall"); s.app.terminate(); s.launch()
+        _ = s.app.webViews.firstMatch.waitForExistence(timeout: 10)
+        let (W, H) = s.wh()
+        let zone = [W * 0.10, H * 0.22, W * 0.50, H * 0.60]   // 写字、比像素的那块 [x0, y0, x1, y1]（屏幕左中，避开右边的工具条、右上的开关、底下的提示条）
+        // pixelDiff 的 skip 是 [x, y, 宽, 高]：zone 外面四条全跳过，只比 zone 里面
+        let skip: [[Double]] = [[-1, -1, W + 2, zone[1] + 1], [-1, zone[3], W + 2, H + 2], [-1, -1, zone[0] + 1, H + 2], [zone[2], -1, W + 2, H + 2]]
+        let winF = s.app.windows.firstMatch.frame, scrW = Double(XCUIApplication(bundleIdentifier: "com.apple.springboard").frame.width)
+        /// 纸上面的弹层、提示条都收了（toast 收起有淡出：再等 0.6 秒）
+        func quiet() -> Bool { let q = s.until(5) { (s.web()["aboveOn"] as? [String] ?? ["?"]).isEmpty }; s.settle(0.6); return q }
+        func renewLines() -> Int { s.logLines().filter { $0.contains("ghost guard: canvas renewed") }.count }
+        func ghost() -> [String: Any] { s.native()["ghost"] as? [String: Any] ?? [:] }
+        func serial() -> Int { s.native()["canvasN"] as? Int ?? -1 }
+        func prints() -> [String] { s.native()["prints"] as? [String] ?? [] }
+        func notRenewed(_ g: [String: Any], _ id: String) -> Bool { (g["renewed"] as? Bool) == false && (g["need"] as? Bool) == false && (g["id"] as? String) == id }
+        func renewed(_ g: [String: Any], _ id: String) -> Bool { (g["renewed"] as? Bool) == true && (g["need"] as? Bool) == true && (g["id"] as? String) == id }
+
+        // ---- 两道题的白纸各一张（画布还没显示过笔迹：不换） ----
+        let n0 = serial()
+        let tg = s.tapToggle()
+        let opened = s.until(3) { s.isOpen() && (s.native()["id"] as? String) == "2009-01" }
+        s.settle(1.0)
+        let q0 = quiet()
+        let blank1 = s.shot()
+        try? blank1.write(to: outDir.appendingPathComponent("ghost-blank-2009-01.png"))
+        s.step("open 2009-01 (one tap): blank paper, canvas not renewed", tg && opened && q0 && s.count() == 0 && (s.web()["v2"] as? Int) == 0 && notRenewed(ghost(), "2009-01") && serial() == n0,
+               "tapped=\(tg) open=\(opened) quiet=\(q0) count=\(s.count()) v2=\(s.web()["v2"] ?? "nil") ghost=\(ghost()) canvas #\(n0)->#\(serial())")
+        let sw0 = s.switchTo("b", "2009-02")
+        let on0 = s.until(3) { s.isOpen() && (s.native()["id"] as? String) == "2009-02" }
+        s.settle(1.0)
+        let qb = quiet()
+        let blank2 = s.shot()
+        try? blank2.write(to: outDir.appendingPathComponent("ghost-blank-2009-02.png"))
+        s.step("switch to 2009-02 by real taps: blank paper, canvas not renewed (it never showed ink)",
+               on0 && qb && !sw0.contains("WRONG") && s.count() == 0 && (s.web()["v2"] as? Int) == 0 && notRenewed(ghost(), "2009-02") && serial() == n0,
+               "\(sw0) quiet=\(qb) count=\(s.count()) ghost=\(ghost()) canvas #\(serial())")
+        let sw1 = s.switchTo("a", "2009-01")
+        let on1 = s.until(3) { s.isOpen() && (s.native()["id"] as? String) == "2009-01" }
+        s.settle(1.0)
+        s.step("switch back to blank 2009-01: canvas not renewed", on1 && !sw1.contains("WRONG") && s.count() == 0 && notRenewed(ghost(), "2009-01") && serial() == n0,
+               "\(sw1) count=\(s.count()) ghost=\(ghost()) canvas #\(serial())")
+
+        // ---- 2009-01 写 4 笔 ----
+        s.cmd("finger on")
+        let x0 = W * 0.13, x1 = W * 0.47
+        var wrote = 0
+        for (a, b) in [((x0, H * 0.28), (x1, H * 0.30)), ((x0, H * 0.38), (x1, H * 0.40)), ((x0, H * 0.48), (x1, H * 0.50)), ((x0, H * 0.25), (W * 0.45, H * 0.57))] {
+            let c = s.count(); s.drag(a, b); if s.until(2, { s.count() == c + 1 }) { wrote += 1 }
+        }
+        s.settle(1.5)
+        let printsA = prints()
+        s.step("write 4 strokes on 2009-01", wrote == 4 && s.count() == 4 && printsA.count == 4, "wrote \(wrote) count=\(s.count())")
+        let shot1 = s.shot()
+        try? shot1.write(to: outDir.appendingPathComponent("ghost-ink-2009-01.png"))
+        let seen = pixelDiff(blank1, shot1, W, skip, win: winF, scrW: scrW, save: outDir.appendingPathComponent("ghost-ink-diff.png"))
+        s.step("pixel check sees the strokes (zone differs from blank 2009-01)", seen.big > 500, ">8 levels: \(seen.big) px box(app pt)=\(seen.bigBox) in zone \(zone.map { Int($0) })")
+
+        // ---- 收起 → 换到 2009-02 → 打开：换新画布，纸上是空的 ----
+        let rl0 = renewLines()
+        let sw = s.switchTo("b", "2009-02")
+        let onB = s.until(3) { s.isOpen() && (s.native()["id"] as? String) == "2009-02" }
+        s.settle(1.0)
+        let q2 = quiet()
+        s.step("close, switch to 2009-02 by real taps, open: id 2009-02, 0 strokes", onB && !sw.contains("WRONG") && s.count() == 0 && (s.web()["v2"] as? Int) == 0,
+               "\(sw) count=\(s.count()) v2=\(s.web()["v2"] ?? "nil")")
+        let g1 = ghost(), n1 = serial()
+        s.step("canvas renewed before it was shown (ghost guard logged)",
+               renewed(g1, "2009-02") && n1 == n0 + 1 && (s.native()["canvasInHost"] as? Bool) == true && renewLines() == rl0 + 1,
+               "ghost=\(g1) canvas #\(n0)->#\(n1) inHost=\(s.native()["canvasInHost"] ?? "nil") renew lines \(rl0)->\(renewLines())")
+        let shot2 = s.shot()
+        try? shot2.write(to: outDir.appendingPathComponent("ghost-after-switch.png"))
+        let g = pixelDiff(blank2, shot2, W, skip, win: winF, scrW: scrW, save: outDir.appendingPathComponent("ghost-diff.png"))
+        s.step("no ghost: zone where 2009-01's strokes were matches blank 2009-02", q2 && g.big == 0,
+               "quiet=\(q2) >8 levels: \(g.big) px box(app pt)=\(g.bigBox); 1-8 levels: \(g.small) px max=\(g.smallMax) (diff image ghost-diff.png; screenshots ghost-blank-2009-02.png / ghost-after-switch.png)")
+
+        // ---- 换回 2009-01：藏着时读进了 4 笔，又换一块；笔迹逐笔一样、取景窗对得上 ----
+        let sw2 = s.switchTo("a", "2009-01")
+        let onA = s.until(3) { s.isOpen() && (s.native()["id"] as? String) == "2009-01" && s.count() == 4 }
+        s.settle(1.0)
+        let g2 = ghost(), n2 = serial()
+        let nv = s.native()["view"] as? [Double] ?? [], wv = s.web()["V"] as? [Double] ?? []
+        let follows = nv.count == 3 && wv.count == 3 && abs(nv[0] - wv[0]) < 1.5 && abs(nv[1] - wv[1]) < 1.5 && abs(nv[2] - wv[2]) < 0.002
+        s.step("switch back to 2009-01: renewed again, same strokes point by point, old draft view follows canvas",
+               onA && !sw2.contains("WRONG") && prints() == printsA && renewed(g2, "2009-01") && n2 == n1 + 1 && follows,
+               "\(sw2) count=\(s.count()) ghost=\(g2) canvas #\(n1)->#\(n2) native view \(nv) web V \(wv)")
+
+        // ---- 换过的画布上写字、换工具、撤销 ----
+        s.write("renewed canvas: write a stroke", (W * 0.15, H * 0.70), (W * 0.40, H * 0.72))
+        func wbtn(_ k: String) -> [Double]? { (s.web()["btn"] as? [String: Any])?[k] as? [Double] }
+        func tool() -> String { s.native()["tool"] as? String ?? "?" }
+        let te = s.tapRect(wbtn("eraser")), toE = s.until(2) { tool().hasPrefix("eraser") }
+        let tp = s.tapRect(wbtn("pen")), toP = s.until(2) { tool().hasPrefix("ink") }
+        s.step("renewed canvas: toolbar eraser then pen", te && toE && tp && toP && s.count() == 5,
+               "eraser tapped=\(te) applied=\(toE) pen tapped=\(tp) applied=\(toP) tool=\(tool()) count=\(s.count())")
+        let tu = s.tapRect(wbtn("undo")), undone = s.until(2) { s.count() == 4 }
+        s.settle(1.0)
+        s.step("renewed canvas: toolbar undo removes that stroke", tu && undone && prints() == printsA, "tapped=\(tu) count=\(s.count())")
+
+        // ---- 收起再开同一页：收起时题号置空、画布清空，再开时又换一块；笔迹不丢 ----
+        let c1 = s.tapToggle(); let cl = s.until(3) { (s.web()["open"] as? Bool) == false && (s.native()["open"] as? Bool) == false }
+        s.settle(1.0)
+        let c2 = s.tapToggle(); let op2 = s.until(3) { s.isOpen() && s.count() == 4 }
+        s.settle(1.0)
+        let g3 = ghost(), n3 = serial()
+        s.step("close and reopen same paper: renewed, strokes kept",
+               c1 && cl && c2 && op2 && renewed(g3, "2009-01") && n3 == n2 + 1 && prints() == printsA,
+               "close=\(c1)/\(cl) open=\(c2)/\(op2) ghost=\(g3) canvas #\(n2)->#\(n3) count=\(s.count())")
+        let sus = s.logLines().filter { $0.contains("ghost suspect") }
+        s.step("ink log: renewed exactly 3 times, no 'ghost suspect' line", sus.isEmpty && renewLines() == 3,
+               "suspect lines=\(sus.prefix(3)) renewed lines=\(renewLines())")
+        s.finish(outDir.appendingPathComponent("ghosttest.json"))
+    }
+
     /// 两张截图（PNG）逐像素比，跳过 skip 里的矩形（屏幕点坐标），返回不同的像素个数
     /// 逐像素比两张整屏截图。skip 是 App 里的坐标（点）；win 是 App 窗口在屏幕上的框、scrW 是屏幕宽（点），W 是 App 自己的宽（点）。
     /// 窗口外面（窗口模式下系统画的墙纸、时间）不比；scrSkip 是屏幕坐标里不比的框（系统的窗口按钮、缩放把手）。
@@ -1053,5 +1335,160 @@ final class ShotsUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 3)
         write("stub-posts-after-replay.json", http("_posts"))
         XCUIDevice.shared.orientation = .portrait
+    }
+}
+
+/// 1.10 两段测试（testSnapRect、testGhost）共用的一套：启动 inktest 场景、读状态文件、写命令、真点真拖、记步骤。
+/// 和 testInk / testSnap 里的局部函数一个做法（坐标按网页宽高换算到窗口、每个动作只做一次、until 只是等结果出来）。
+final class InkSession {
+    let app = XCUIApplication()
+    let name: String
+    private let out: URL, server: String, ori: UIDeviceOrientation, tag: String
+    private let readyURL: URL, stateURL: URL, cmdURL: URL, logURL: URL
+    private(set) var steps: [[String: Any]] = []
+
+    init(_ name: String, out: URL, server: String, ori: UIDeviceOrientation, tag: String) {
+        self.name = name; self.out = out; self.server = server; self.ori = ori; self.tag = tag
+        readyURL = out.appendingPathComponent(name + ".ready")
+        stateURL = out.appendingPathComponent(name + ".state.json")
+        cmdURL = out.appendingPathComponent(name + ".cmd")
+        logURL = out.appendingPathComponent(name + ".ink.log")
+        try? FileManager.default.removeItem(at: logURL)   // 这一段自己的日志从空开始（App 往里追加）
+    }
+
+    func step(_ n: String, _ ok: Bool, _ note: String) {
+        steps.append(["name": n, "ok": ok, "note": note])
+        print("\(tag) \(n) ok=\(ok) \(note)")
+        if !ok { XCTFail("\(n) — \(note)") }
+    }
+
+    /// 结果写成 {pass, steps}（ci/check_selftest.py 按名单核对），关掉 App、转回竖屏
+    func finish(_ url: URL) {
+        app.terminate()
+        let pass = !steps.isEmpty && steps.allSatisfy { ($0["ok"] as? Bool) == true }
+        if let d = try? JSONSerialization.data(withJSONObject: ["pass": pass, "steps": steps], options: [.prettyPrinted, .sortedKeys]) { try? d.write(to: url) }
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    func launch() {
+        XCUIDevice.shared.orientation = ori
+        for u in [readyURL, stateURL, cmdURL] { try? FileManager.default.removeItem(at: u) }
+        app.launchEnvironment = ["B2_OUT": out.path, "B2_NAME": name]
+        app.launchArguments = ["-b2shot", "inktest", "-b2theme", "night", "-b2q", "2009-01", "-b2server", server]
+        app.launch()
+        XCUIDevice.shared.orientation = ori
+        let deadline = Date().addingTimeInterval(45)
+        while Date() < deadline && !FileManager.default.fileExists(atPath: readyURL.path) { Thread.sleep(forTimeInterval: 0.3) }
+        Thread.sleep(forTimeInterval: 1.5)
+    }
+
+    func state() -> [String: Any] {
+        guard let d = try? Data(contentsOf: stateURL), let x = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [:] }
+        return x
+    }
+    func native() -> [String: Any] { state()["native"] as? [String: Any] ?? [:] }
+    func web() -> [String: Any] { state()["web"] as? [String: Any] ?? [:] }
+    func count() -> Int { native()["count"] as? Int ?? -1 }
+    func lastSnap() -> [String: Any] { native()["snap"] as? [String: Any] ?? [:] }
+    func isOpen() -> Bool { (web()["open"] as? Bool) == true && (native()["open"] as? Bool) == true }
+    func settle(_ t: TimeInterval = 0.5) { Thread.sleep(forTimeInterval: t) }
+    func cmd(_ c: String) { try? c.write(to: cmdURL, atomically: true, encoding: .utf8); Thread.sleep(forTimeInterval: 1.0) }
+    func wh() -> (Double, Double) { ((web()["W"] as? Double) ?? 1180, (web()["H"] as? Double) ?? 820) }
+    func shot() -> Data { XCUIScreen.main.screenshot().pngRepresentation }
+    func logLines() -> [String] {
+        ((try? String(contentsOf: logURL, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    /// 最多等 t 秒，直到 cond 成立（只是等结果出来，动作本身只做一次）
+    func until(_ t: TimeInterval, _ cond: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(t)
+        while Date() < end { if cond() { return true }; Thread.sleep(forTimeInterval: 0.2) }
+        return cond()
+    }
+
+    func at(_ x: Double, _ y: Double) -> XCUICoordinate {
+        let (W, H) = wh()
+        return app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: x / W, dy: y / H))
+    }
+    func drag(_ a: (Double, Double), _ b: (Double, Double)) {
+        at(a.0, a.1).press(forDuration: 0.3, thenDragTo: at(b.0, b.1), withVelocity: XCUIGestureVelocity(250), thenHoldForDuration: 0.3)
+    }
+    func tapRect(_ r: [Double]?) -> Bool {
+        guard let r = r, r.count == 4, r[2] > 0 else { return false }
+        at(r[0] + r[2] / 2, r[1] + r[3] / 2).tap()
+        return true
+    }
+    func tapToggle() -> Bool {
+        let el = app.buttons.matching(identifier: "b2draftToggle").firstMatch
+        if el.waitForExistence(timeout: 3) && el.isHittable { el.tap(); return true }
+        return tapRect(native()["toggle"] as? [Double])
+    }
+
+    /// 写一笔（真拖动）：笔画数 +1、笔画首尾点离拖动起止点都 < 6 点（和 testInk 一样）
+    func write(_ label: String, _ a: (Double, Double), _ b: (Double, Double), extra: String = "") {
+        let before = count()
+        drag(a, b)
+        let ok = until(2) { count() == before + 1 }
+        var es = 9999.0, ee = 9999.0
+        if let s = (native()["strokes"] as? [[Double]])?.last, s.count == 4 { es = hypot(s[0] - a.0, s[1] - a.1); ee = hypot(s[2] - b.0, s[3] - b.1) }
+        step(label, ok && es < 6 && ee < 6, "count \(before)->\(count()) start err \(String(format: "%.1f", es)) end err \(String(format: "%.1f", ee))" + (extra.isEmpty ? "" : " " + extra))
+    }
+
+    /// 每一笔第一个点、最后一个点的纸面坐标（状态文件给的是屏幕坐标：纸面 = (屏幕 - 取景窗偏移) / 缩放）
+    func paperEnds() -> [(a: [Double], b: [Double])] {
+        let v = native()["view"] as? [Double] ?? []
+        guard v.count == 3, v[2] > 0 else { return [] }
+        return (native()["strokes"] as? [[Double]] ?? []).compactMap { s -> (a: [Double], b: [Double])? in
+            guard s.count == 4 else { return nil }
+            return ([(s[0] - v[0]) / v[2], (s[1] - v[1]) / v[2]], [(s[2] - v[0]) / v[2], (s[3] - v[1]) / v[2]])
+        }
+    }
+
+    /// 换题：收起草稿纸 → 真点题号 → 真点抽屉里的那道题 → 再打开草稿纸（和 testInk 的 switchTo 一样）
+    func switchTo(_ cell: String, _ id: String) -> String {
+        var log: [String] = []
+        if isOpen() { log.append("close=\(tapToggle())"); settle(1.2) }
+        if (web()["drawer"] as? Bool) != true { log.append("tag=\(tapRect(web()["tag"] as? [Double]))"); settle(1.5) } else { log.append("drawer already open") }
+        let cr = (web()["cells"] as? [String: Any])?[cell] as? [Double]
+        log.append("cell=\(tapRect(cr))"); settle(2.0)
+        if (web()["drawer"] as? Bool) == true { log.append("drawer still open cellRect=\(cr ?? []) clicks=\(web()["lastClicks"] ?? "nil")"); cmd("closeall") }
+        log.append("open=\(tapToggle())"); settle(1.5)
+        log.append("id=\(web()["id"] ?? "nil")")
+        return log.joined(separator: " ") + ((web()["id"] as? String) == id ? "" : " WRONG")
+    }
+
+    /// 从网页里原样发一条 b2ink 消息（测试命令 post：走真的消息桥）
+    func post(_ m: [String: Any]) {
+        guard let d = try? JSONSerialization.data(withJSONObject: m), let s = String(data: d, encoding: .utf8) else { XCTFail("post: cannot encode \(m)"); return }
+        cmd("post " + s)
+    }
+
+    /// 发一次 snap（k、req 由这里填；id 没给就用 App 现在这张纸的键，noId 不带 id），等 App 记下这个 req 的回复（最多 10 秒），返回 App 记的那份（状态文件 native.snap）
+    func snap(_ req: Int, _ extra: [String: Any], noId: Bool = false) -> [String: Any] {
+        var m = extra
+        m["k"] = "snap"; m["req"] = req
+        if !noId && m["id"] == nil { m["id"] = native()["id"] as? String ?? "" }
+        post(m)
+        let got = until(10) { (lastSnap()["req"] as? Int) == req }
+        let r = lastSnap()
+        return got ? r : ["timeout": true, "req": req, "last": r.filter { $0.key != "rect" }]
+    }
+
+    /// 测试自己量一张 JPEG：宽、高、非白像素（R+G+B < 690）占比、非白像素的外框 [x0, y0, x1, y1]（像素，含两端；没有非白像素为 nil）
+    static func measureInk(_ url: URL) -> (w: Int, h: Int, nonWhite: Double, box: [Int]?)? {
+        guard let d = try? Data(contentsOf: url), let cg = UIImage(data: d)?.cgImage else { return nil }
+        let w = cg.width, h = cg.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var n = 0, x0 = Int.max, y0 = Int.max, x1 = -1, y1 = -1
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = (y * w + x) * 4
+                if Int(px[i]) + Int(px[i + 1]) + Int(px[i + 2]) < 690 { n += 1; x0 = min(x0, x); y0 = min(y0, y); x1 = max(x1, x); y1 = max(y1, y) }
+            }
+        }
+        return (w, h, Double(n) / Double(max(1, w * h)), n > 0 ? [x0, y0, x1, y1] : nil)
     }
 }

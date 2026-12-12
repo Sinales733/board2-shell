@@ -1,5 +1,5 @@
 """云端模拟器跑完以后检查自检结果，有一条不对就让 CI 变红（exit 1）。用法：python3 ci/check_selftest.py <输出目录> [部分]
-部分（和 ci/sim_shots.sh 一样）：main = 截图、自检；ink = 全屏 testInk + testSnap；inkw = 窗口模式 testInk；all（默认）= 全部。
+部分（和 ci/sim_shots.sh 一样）：main = 截图、自检 + testGhost；ink = 全屏 testInk + testSnap + testSnapRect；inkw = 窗口模式 testInk；all（默认）= 全部。
 每一部分查的东西和 1.8 整套时一条不少，只是按部分分开查。"""
 import json
 import os
@@ -192,6 +192,49 @@ if has("ink"):
             bad.append(f"带上草稿纸：{n}：{st.get('note')}")
     extras = [k for k in sst if k not in SNAP_STEPS]
     check(not extras, f"带上草稿纸：名单外的步骤 {extras}")
+
+# 按纸面范围导出（1.10，testSnapRect，ink 部分）、换纸残影（1.10，testGhost，main 部分）：和 testSnap 一样，名单上每一步都要有、都要过，名单外的步骤也算错
+SNAPRECT_STEPS = ["flags snapRect and ghostFix set by the App", "open draft (one tap)", "write stroke A", "write stroke B",
+                  "rect around stroke A, scale 2: ok, box = rect, size = rect x 2, bounds = page, part false",
+                  "rect A image: ink where stroke A is (endpoints inside the ink box, ink inside its outline)",
+                  "same stroke through another rect and scale lands on the same paper spot",
+                  "rect around stroke B, no scale: 1.9 scale rule, box = rect",
+                  "rect over blank paper: why empty, box null, bounds = page",
+                  "no rect: same as 1.9 (strokes + 40, max 2000, up to 3x), plus box / bounds / part false",
+                  "page receives the new fields (box, bounds, part, scale) with the old ones",
+                  "bad rects and missing id: why error, err rect / id, no image",
+                  "rect snaps leave strokes and view untouched", "write far stroke C (5000 to the right)",
+                  "no rect, strokes wider than 3000: part true, box inside the visible window",
+                  "rect over all strokes, scale 3: capped at max 2500, box = rect, part false, both ends inked",
+                  "close draft (one tap)", "closed draft: rect snap reads the saved drawing, same image as when open"]
+GHOST_STEPS = ["open 2009-01 (one tap): blank paper, canvas not renewed",
+               "switch to 2009-02 by real taps: blank paper, canvas not renewed (it never showed ink)",
+               "switch back to blank 2009-01: canvas not renewed", "write 4 strokes on 2009-01",
+               "pixel check sees the strokes (zone differs from blank 2009-01)",
+               "close, switch to 2009-02 by real taps, open: id 2009-02, 0 strokes",
+               "canvas renewed before it was shown (ghost guard logged)",
+               "no ghost: zone where 2009-01's strokes were matches blank 2009-02",
+               "switch back to 2009-01: renewed again, same strokes point by point, old draft view follows canvas",
+               "renewed canvas: write a stroke", "renewed canvas: toolbar eraser then pen", "renewed canvas: toolbar undo removes that stroke",
+               "close and reopen same paper: renewed, strokes kept", "ink log: renewed exactly 3 times, no 'ghost suspect' line"]
+
+
+def list_check(fname, label, want):
+    sm = stepmap(load(fname), label)
+    for n in want:
+        st = sm.get(n)
+        if st is None:
+            bad.append(f"{label}：少了一步「{n}」")
+        elif st.get("ok") is not True:
+            bad.append(f"{label}：{n}：{st.get('note')}")
+    extras = [k for k in sm if k not in want]
+    check(not extras, f"{label}：名单外的步骤 {extras}")
+
+
+if has("ink"):
+    list_check("snaprecttest.json", "按范围导出", SNAPRECT_STEPS)
+if has("main"):
+    list_check("ghosttest.json", "换纸残影", GHOST_STEPS)
 
 print("===== 自检结果 =====")
 if bad:
