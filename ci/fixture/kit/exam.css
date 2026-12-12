@@ -1,0 +1,338 @@
+/* kit/exam.css：考试模式（kit/exam.js）。叠在讲解上面，照补练（.app.mock）的办法：左栏换成 erail，右边换成 eview / 成绩单，底下换成 ebar。
+   颜色只用 kit/theme.css / shell.css 的变量，白天夜间都跟着走；图片的反色规则照 theme.css 第 45 行那一组。
+   v2（2026-12-07，阶段 B）：主观题左栏的「圈出答案」按钮 .exmk、题号条圈过的 .exn.mk、圈选浮层 #exMark、交卷前逐题导出的遮罩 #exSnap、
+     成绩单的缩略图 .exthumb、判卷说明 .exnt、"看不清"自己判 .exself、他自己判的标记 .exby、图还没传上 .exst[data-r=up]、行改成 div（.exrow 可点）。
+     草稿图是白底黑字：夜间照 .dim 那样反色，白天原样。
+   v3（2026-12-07，阶段 C + 阶段 B 审查）：成绩单答案有争议的小标记 .exdis、练同类题按钮 .exsame、图没传上 .exupf；看图层 #exSol（题目包的原题图 + 解析图，白底图夜间反色）；
+     圈选浮层写得太长的提示 .exmlong（.exmark.long 时不让圈：光标换回默认）；整理遮罩的取消按钮 #exSnapX。
+   v4（2026-12-07，回看用考试那张草稿纸）：看图层顶栏右边的占位 .exsdb（#exSolDb）：成绩单点开时（.exsol.ink）占出草稿纸按钮的位置，App 在那儿画按钮；网页上看不见。
+   v5（2026-12-10，小问给分）：成绩单左栏总分 .exsum；按小问给分的行：小牌换成 得分/满分 .exsc（data-p full / part / zero / u），
+     行尾另起一整行 .exparts（.exrow.haspt 换行；标签 .expl、得分 .exps、理由 .expw，看不清的那问 data-u）；分值是估的标记 .exest（小、淡，不抢眼）。
+   v6（2026-12-11，草稿思路分析）：有分析的行右边一个小按钮 .exanab（描边、不抢"练同类题"的色），点开在行尾另起一整行 .exana（.exrow.hasana 换行，
+     排在 .exparts 下面，左边对齐题号后面；字用 --ink2，底用 --surface2，日夜都跟变量走）；缺页 / 没传完的那一小行 .exanam。
+   v7（2026-12-12，回看换题，kit/exam.js v11）：讲解页（.app.review）底栏两头的上一题 / 下一题 .rvq（下一题照"交卷"钮：强调色实底、圆角、高 48；上一题弱一档：描边），
+     和 ▶ / ◀ 之间多空 6（合计 12）；进度条太窄时（.rvtight）只留字，只留字还不够（竖屏新讲法）就两个钮挪到进度条下面一行（.rvwrap）。不在回看时 .rvq 一律 display: none，底栏一个像素都不变。
+     钮和那一块只在 #app.rvon 时出：exam.js 的 paintRv 开好回看才加，回成绩单、关成绩单、讲解页换成别的时去掉（.review 留着但成绩单已经关了的讲解页不出）。
+     左栏顶部 .rvbox"这题我做得怎样"（成绩单那一行的零件竖着排；限高 38vh、里面滑）；看图层 .exsol.rv 左下 / 右下同样两个钮，滚动区底下让出位置，那一块不限高。
+     回看里左栏题号旁的"第几道 / 共几道"藏掉。成绩单左栏宽度固定成默认的 288（讲解页留下的 .xin 不再撑宽）。
+   v8（2026-12-12，平时讲解的"下一题"钮，kit/shell.js v46）：带字钮的样子从 .rvq 拆成通用的 .qbtn（.qbtn.go 强调色实底），回看的四个钮加上这个类，样子不变；
+     .rvq 只管回看里出不出、怎么排。平时讲解底栏右端 #lqNext（.qbtn.go）：#app.lqon 时出，补练、考试 / 成绩单、没题、回看、开讲前、重讲、读题不出；
+     和 ▶ 隔 12；进度条太窄 .lqtight 去掉题号，还不够 .lqwrap 挪到进度条下面一行靠右（同 .rvtight / .rvwrap）。
+   v9（2026-12-12，做题屏底栏和答题卡，kit/exam.js v12）：底栏三件 #exPrev「上一题」（.qbtn 描边，第一题变淡）、#exCardBtn「5 / 47 ▴」（.eqpos）、#exNext「下一题 / 交卷」（.qbtn.go），
+     高 56、两头宽 ≥120、中间宽 ≥160，三栏网格（中间钮居中）；题号条搬进答题卡 .esheet（底栏上面升起，不盖底栏；格子 56×56、间距 10、横屏每行 10 个，
+     .exgap 换成整行的空隙把选择题和主观题分开；放不下时面板里面滚），底部右边交卷 #exSub（.qbtn.go）；面板外 .esscrim 透明，点了收起。
+     底栏和答题卡排在草稿纸（45）上面：底栏 46、答题卡 47（纸开着也看得见、点得到；draft.js v23 把它们报进让出区）。
+   v10（2026-12-12，验收改）：层级改回纸在上面：纸开着时纸盖住底栏和答题卡、点不到（和改前一样，写字时掌根碰不到"下一题"）。
+     面板外 .esscrim 7、底栏 8（在 .esscrim 上面，开着答题卡也能点上一题 / 下一题）、答题卡 9，都在画面上的小钮（.fbx .ic 6）上面、草稿纸（45）和侧栏遮罩（40）下面。
+     纸打开时答题卡收起、纸开着时不升起（kit/exam.js v13）。draft.js 回到 v22。 */
+.erail, .eview, .ecard, .ebar { display: none; }
+.app.exam .rail > :not(.erail) { display: none !important; }
+.app.exam .erail { display: flex; flex-direction: column; gap: 14px; flex: 1; min-height: 0; visibility: visible; }
+.app.exam .stagewrap > :not(.eview):not(.ecard):not(.fbx):not(.esheet):not(.esscrim) { display: none !important; }
+.app.exam .stagewrap > .fbx { display: flex !important; }   /* 草稿纸按钮留着（App 也靠它的位置摆自己的按钮），别的小按钮藏起来 */
+.app.exam .fbx > :not(.dbtn) { display: none !important; }
+.app.exam.card .stagewrap > .fbx { display: none !important; }
+.app.exam .cap, .app.exam .bar { display: none !important; }
+.app.exam:not(.card) .eview { display: block; position: absolute; inset: 10px 14px 6px; }
+.app.exam.card .ecard { display: block; position: absolute; inset: 10px 14px 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.ecard::-webkit-scrollbar { display: none; }
+.app.exam.card .equ, .app.exam:not(.card) .ecardl { display: none; }
+.app.exam .erail, .app.exam .eview, .app.exam .ecard { animation: exin var(--t-big) var(--ease) both; }
+@keyframes exin { from { opacity: 0; transform: translateY(10px); } }
+
+/* 左栏：‹ 退出 + 卷子名 + 第几题 */
+.ehead { display: flex; align-items: center; gap: 8px; }
+#exX { background: var(--surface2); color: var(--ink2); border-radius: 50%; }
+.ename { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding-left: 4px; }
+.ename b { font: 700 21px/1.1 var(--mono); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ename small { font: 500 13px/1.2 var(--sans); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.epos { flex: none; font: 500 15px var(--mono); color: var(--faint); padding-right: 6px; }
+/* 题干、选项、主观题的原卷长图和一行提示 */
+.equ { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; }
+.estem { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; scrollbar-width: none; padding: 2px 6px; font-size: 19px; line-height: 1.7; color: var(--ink); }
+.estem::-webkit-scrollbar { display: none; }
+.estem:empty { display: none; }
+.estem.pre { white-space: pre-line; }
+.estem.code { font: 14px/1.4 var(--mono); }
+.estem.code.pre { white-space: pre-wrap; }
+.estem sup { font-size: .68em; line-height: 0; }
+.estem .sfig { display: block; width: 100%; height: auto; max-height: 190px; object-fit: contain; margin: 6px 0; border-radius: 6px; cursor: zoom-in; -webkit-user-drag: none; }
+.estem .katex, .eopts .opt .t .katex { font-size: 1.06em; margin: 0 .08em; }
+.estem .katex-display { margin: .3em 0; }
+.eopts { flex: none; display: flex; flex-direction: column; gap: 10px; }
+.eopts:empty { display: none; }
+.eopts.imgs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.eopts:has(.katex) { gap: 6px; }
+.eopts:has(.katex) .opt { min-height: 50px; padding: 4px 10px; gap: 8px; }
+.eopts .opt .t .katex-html { white-space: nowrap; }
+/* 底下的讲解可能停在开讲前 / 读题里：那几套选项样式这里一律压回平常的样子 */
+.app.exam .eopts .opt { opacity: 1; border-color: var(--line2); background: var(--bg); color: var(--ink); }
+.app.exam .eopts .opt b { background: var(--surface2); color: var(--acc); }
+.app.exam .eopts .opt.sel { border-color: var(--acc); background: var(--acc-soft); box-shadow: 0 0 0 3px var(--acc-soft); }
+.app.exam .eopts .opt.sel b { background: var(--acc); color: var(--on-acc); }
+.escan { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; border-radius: 10px; background: #242320; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
+.escan:empty { display: none; }
+.escan img { display: block; width: 100%; height: auto; pointer-events: none; }
+.escan.raw img { filter: invert(.86) hue-rotate(180deg) brightness(.95); }
+.ehint { margin: auto 0 0; padding: 10px 14px; border-radius: 14px; border: 1px dashed var(--line2); font-size: 15px; line-height: 1.5; color: var(--muted); }
+.ehint[hidden] { display: none; }
+
+/* 右边的原卷图：上下滑，点一下放大 / 还原，双指缩放 */
+.epg { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; scrollbar-width: none; display: flex; flex-direction: column; padding: 16px 0 24px; cursor: zoom-in; }
+.epg::-webkit-scrollbar { display: none; }
+.eview.zoomed .epg { cursor: zoom-out; }
+.epg img { flex: none; display: block; width: min(calc(var(--z, 1) * 92%), calc(var(--z, 1) * var(--nw, 99999px) * 1.5)); max-width: none; height: auto; margin: 0 auto auto; border-radius: 8px; pointer-events: none; }
+.epg img:not([src]) { visibility: hidden; }
+.epg img.dim { filter: invert(.86) hue-rotate(180deg) brightness(.95); }
+
+/* 底下一行（v9）：上一题 · 5 / 47 ▴ · 下一题 */
+.ebar { position: relative; z-index: 8; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; padding: 4px 14px 10px; background: var(--bg); }
+.app.exam:not(.card) .ebar { display: grid; }
+.ebar .qbtn { min-height: 56px; min-width: 120px; padding: 0 22px; border-radius: 28px; font-size: 17px; }
+#exPrev { justify-self: start; } #exNext { justify-self: end; }
+.ebar .qbtn:disabled { opacity: .35; }
+.ebar .qbtn:disabled:active { transform: none; }
+.eqpos { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 56px; min-width: 160px; padding: 0 20px; border-radius: 28px; background: var(--surface2); color: var(--ink); font: 700 18px var(--mono); transition: transform var(--m-fast); }
+.eqpos svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--m-mid); }
+.eqpos[aria-expanded="true"] svg { transform: rotate(180deg); }
+.eqpos:active { transform: scale(.96); }
+/* 答题卡：底栏上面升起，不盖底栏 */
+.esheet, .esscrim { display: none; }
+.app.exam:not(.card).exsheet .esscrim { display: block; position: fixed; inset: 0; z-index: 7; background: transparent; }
+.app.exam:not(.card).exsheet .esheet { display: flex; position: absolute; z-index: 9; left: 14px; right: 14px; bottom: 0; max-height: calc(100% - 20px); flex-direction: column; gap: 14px; padding: 20px 20px 16px;
+  border-radius: 18px 18px 0 0; border: 1px solid var(--line2); border-bottom: 0; background: var(--surface); box-shadow: 0 -10px 30px rgba(0, 0, 0, .28); animation: exsheet var(--m-mid) var(--ease) both; }
+@keyframes exsheet { from { opacity: 0; transform: translateY(24px); } }
+.estrip { flex: 0 1 auto; min-height: 0; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 10px; max-width: 654px; margin: 0 auto;   /* 10 个 56 加 9 个 10 = 650，加左右各 2 的内边距 */ overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding: 2px; }
+.estrip::-webkit-scrollbar { display: none; }
+.esfoot { flex: none; display: flex; justify-content: flex-end; }
+.esfoot .qbtn { min-height: 56px; min-width: 120px; padding: 0 26px; border-radius: 28px; font-size: 17px; }
+.exn { flex: none; width: 56px; height: 56px; padding: 0; border-radius: 12px; border: 1.5px solid var(--line2); font: 600 17px var(--mono); color: var(--muted); transition: background var(--t-mid), color var(--t-mid), border-color var(--t-mid), transform var(--m-fast); }
+.exn.done { background: var(--surface2); border-color: var(--surface2); color: var(--ink); }
+.exn.cur { border-color: var(--acc); color: var(--acc); box-shadow: 0 0 0 2px var(--acc-soft); }
+.exn:active { transform: scale(.92); }
+.exgap { flex: 0 0 100%; height: 8px; }   /* 选择题和主观题之间：换一行再空一段（加上 gap 10 共 28） */
+.exsub { flex: none; min-height: 48px; padding: 0 20px; border-radius: 24px; background: var(--acc); color: var(--on-acc); font: 700 17px var(--sans); transition: transform var(--m-fast); }
+.exsub:active { transform: scale(.95); }
+
+/* 交卷前确认 */
+.exsure { position: fixed; inset: 0; z-index: 60; display: none; place-items: center; background: color-mix(in srgb, var(--bg) 72%, transparent); }
+.exsure.on { display: grid; animation: exfade var(--t-mid) var(--ease) both; }
+@keyframes exfade { from { opacity: 0; } }
+.exbox { width: min(440px, calc(100vw - 48px)); padding: 26px 24px 20px; border-radius: 22px; background: var(--surface); border: 1px solid var(--line2); display: flex; flex-direction: column; gap: 20px; }
+.exbox p { margin: 0; font-size: 19px; line-height: 1.6; color: var(--ink); }
+.exbox div { display: flex; gap: 10px; justify-content: flex-end; }
+.exbox button { min-height: 50px; padding: 0 20px; border-radius: 16px; font-size: 17px; }
+#exSureBack { border: 1.5px solid var(--line2); color: var(--ink2); }
+#exSureGo { background: var(--acc); color: var(--on-acc); font-weight: 700; }
+
+/* 入口条（抽屉卷子那一层，排序开关下面） */
+.exbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.exbtn { position: relative; flex: 1 1 auto; min-height: 50px; padding: 6px 16px; border-radius: 14px; border: 1.5px solid var(--line2); background: var(--bg); display: flex; align-items: baseline; align-content: center; justify-content: center; flex-wrap: wrap; gap: 2px 8px; color: var(--ink2); transition: transform var(--m-fast), background var(--t-mid); }
+.exbtn b { font: 700 16px var(--sans); }
+.exbtn span { font: 600 15px var(--mono); color: var(--muted); }
+.exbtn small { flex-basis: 100%; font-size: 12px; color: var(--faint); text-align: center; line-height: 1.2; }
+.exbtn.go { border-color: var(--acc); color: var(--acc); }
+.exbtn:active { transform: scale(.96); }
+.exdot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--acc); }
+
+/* 成绩单：左栏数字 + 重做按钮，右边一行一题 */
+.ecardl { display: flex; flex-direction: column; gap: 16px; }
+.exat { margin: 0; padding: 0 6px; font-size: 14px; color: var(--faint); }
+.exat b { font: 500 14px var(--mono); color: var(--muted); }
+.excnt { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px; }
+.excnt span { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 4px; border-radius: 14px; background: var(--surface2); }
+.excnt b { font: 700 24px var(--mono); color: var(--ink); }
+.excnt small { font-size: 13px; color: var(--muted); text-align: center; line-height: 1.3; }
+.excnt [data-r=ok] b { color: var(--ok); }
+.excnt [data-r=no] b { color: var(--no); }
+.excnt [data-r=wait] b { color: var(--acc); }
+.exnote { margin: 0; padding: 10px 12px; border-radius: 12px; border: 1px dashed var(--line2); font-size: 14px; line-height: 1.5; color: var(--muted); }
+.exrows { display: flex; flex-direction: column; gap: 6px; padding: 44px 0 24px; max-width: 760px; margin: 0 auto; }
+.exrow { display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 8px 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); text-align: left; transition: background var(--t-mid), transform var(--m-fast); }
+.exrow:active { transform: scale(.98); background: var(--surface2); }
+.exno { flex: none; min-width: 42px; font: 700 18px var(--mono); color: var(--ink); }
+.exst { flex: none; min-width: 64px; padding: 3px 10px; border-radius: 10px; font-size: 14px; text-align: center; color: var(--muted); background: var(--surface2); }
+.exst[data-r=ok] { color: var(--ok); background: var(--ok-soft); }
+.exst[data-r=no] { color: var(--no); background: color-mix(in srgb, var(--no) 14%, transparent); }
+.exst[data-r=wait] { color: var(--acc); background: var(--acc-soft); }
+.exst[data-r=unclear] { color: var(--blue); background: color-mix(in srgb, var(--blue) 14%, transparent); }
+.exdet { flex: 1; min-width: 0; font-size: 15px; color: var(--muted); line-height: 1.45; }
+.exdet b { font: 700 15px var(--mono); color: var(--ink2); }
+
+/* 从成绩单点进讲解：右上角 ‹ 回成绩单 */
+.app.review #btnRedoX { display: grid; }
+
+/* 白天：深色处理过的原卷图（q_dark、q_rail、题干小图）翻回纸色；夜间才反色的白底原图（.dim / .raw）白天原样放 */
+html[data-theme=day] .escan { background: var(--surface); }
+html[data-theme=day] .escan img, html[data-theme=day] .estem .sfig, html[data-theme=day] .epg img { filter: var(--inv); }
+html[data-theme=day] .escan.raw img, html[data-theme=day] .epg img.dim { filter: none; }
+
+/* ---------- 阶段 B：圈选 ---------- */
+.exmk { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 52px; padding: 0 18px; border-radius: 16px; border: 1.5px solid var(--acc); background: var(--bg); color: var(--acc); font: 700 16px var(--sans); transition: transform var(--m-fast), background var(--t-mid); }
+.exmk[hidden] { display: none; }
+.exmk svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-dasharray: 4 3; }
+.exmk.on { background: var(--acc-soft); }
+.exmk.on svg { stroke-dasharray: none; }
+.exmk:active { transform: scale(.96); }
+.exn.mk { background: var(--acc-soft); border-color: var(--acc-soft); color: var(--ink); }
+.exn.mk.cur { border-color: var(--acc); }
+
+.exmark { position: fixed; inset: 0; z-index: 62; display: none; flex-direction: column; background: var(--bg); }
+.exmark.on { display: flex; animation: exfade var(--t-mid) var(--ease) both; }
+.exmhead { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.exmhead p { flex: 1; min-width: 0; margin: 0; font-size: 16px; line-height: 1.45; color: var(--muted); }
+.exmhead button:not(.ic) { flex: none; min-height: 46px; padding: 0 18px; border-radius: 14px; font-size: 16px; }
+#exMkX { background: var(--surface2); color: var(--ink2); border-radius: 50%; }
+#exMkClr { border: 1.5px solid var(--line2); color: var(--ink2); }
+#exMkClr:disabled, #exMkOk:disabled { opacity: .35; }
+#exMkOk { background: var(--acc); color: var(--on-acc); font-weight: 700; }
+.exmpg { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; cursor: crosshair; background: var(--surface); }
+.exmmsg { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; margin: 0; font-size: 17px; color: var(--muted); text-align: center; pointer-events: none; }
+.exmmsg:empty { display: none; }
+.exmin { position: absolute; left: 0; top: 0; transform-origin: 0 0; visibility: hidden; }
+.exmin.on { visibility: visible; }
+.exmin img { display: block; width: 100%; height: 100%; border-radius: 6px; pointer-events: none; -webkit-user-drag: none; user-select: none; }
+.exmin svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.exmin polyline { fill: none; stroke: var(--acc); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.exmbox { position: absolute; display: none; border: calc(3px / var(--mz, 1)) solid var(--acc); border-radius: calc(4px / var(--mz, 1)); box-shadow: 0 0 0 9999px color-mix(in srgb, var(--bg) 55%, transparent); pointer-events: none; }
+.exmbox.on { display: block; }
+
+/* 交卷前逐题导出草稿纸：一层遮罩数 k/n */
+.exsnap { position: fixed; inset: 0; z-index: 61; display: none; place-items: center; background: color-mix(in srgb, var(--bg) 72%, transparent); }
+.exsnap.on { display: grid; }
+.exsnap div { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 22px 28px; border-radius: 20px; background: var(--surface); border: 1px solid var(--line2); }
+.exsnap p { margin: 0; font-size: 17px; color: var(--ink); }
+.exsnap b { font: 700 22px var(--mono); color: var(--acc); }
+
+/* 成绩单：主观题的判卷说明、缩略图、看不清自己判 */
+.exrow { cursor: pointer; }
+.exrow:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.exst[data-r=up] { color: var(--muted); background: transparent; border: 1px dashed var(--line2); }
+.exnt { display: block; color: var(--ink2); }
+.exnt .katex { font-size: 1.04em; }
+.exby { flex: none; font-size: 12px; color: var(--faint); }
+.exself { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.exself small { font-size: 14px; color: var(--muted); }
+.exself button { min-height: 40px; min-width: 56px; padding: 0 14px; border-radius: 12px; border: 1.5px solid var(--line2); font-size: 15px; color: var(--ink2); background: var(--bg); }
+.exself button[data-self=ok] { border-color: var(--ok); color: var(--ok); }
+.exself button[data-self=no] { border-color: var(--no); color: var(--no); }
+.exself button[data-self=ok].on { background: var(--ok-soft); }
+.exself button[data-self=no].on { background: color-mix(in srgb, var(--no) 14%, transparent); }
+.exself button:active { transform: scale(.95); }
+.exthumb { flex: none; width: 76px; height: 56px; padding: 0; border-radius: 8px; overflow: hidden; border: 1px solid var(--line2); background: var(--surface2); }
+.exthumb img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: left top; pointer-events: none; }
+
+/* 草稿图（白底黑字）夜间反色，白天原样 */
+.exmin img, .exthumb img, #sheet img[src*="exam/img"] { filter: invert(.86) hue-rotate(180deg) brightness(.95); }
+html[data-theme=day] .exmin img, html[data-theme=day] .exthumb img, html[data-theme=day] #sheet img[src*="exam/img"] { filter: none; }
+
+/* v3：成绩单——答案有争议、练同类题、图没传上 */
+.exdis { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 8px; font-size: 12px; line-height: 1.6; vertical-align: 1px; color: var(--acc); background: var(--acc-soft); }
+.exsame { flex: none; min-height: 40px; padding: 0 14px; border-radius: 12px; border: 1.5px solid var(--acc); font-size: 15px; color: var(--acc); background: var(--bg); white-space: nowrap; }
+.exsame:active { transform: scale(.95); }
+.exupf { display: block; font-size: 14px; color: var(--no); }
+
+/* v3：圈选浮层——写得太长，只能整张交 */
+.exmlong { flex: none; margin: 0; padding: 10px 16px; font-size: 15px; line-height: 1.5; color: var(--ink2); background: var(--acc-soft); border-bottom: 1px solid var(--line); }
+.exmlong[hidden] { display: none; }
+.exmark.long .exmpg { cursor: default; }
+.exmark.long #exMkClr { display: none; }
+
+/* v3：整理遮罩的取消 */
+#exSnapX { margin-top: 6px; min-height: 44px; padding: 0 22px; border-radius: 14px; border: 1.5px solid var(--line2); font-size: 16px; color: var(--ink2); background: var(--bg); }
+
+/* v3：看图层 #exSol（题目包：原题图 + 官方解析图） */
+.exsol { position: fixed; inset: 0; z-index: 63; display: none; flex-direction: column; background: var(--bg); }
+.exsol.on { display: flex; animation: exfade var(--t-mid) var(--ease) both; }
+#exSolX { background: var(--surface2); color: var(--ink2); border-radius: 50%; }
+#exSolT { color: var(--ink); font-weight: 700; }
+.exsdb { display: none; flex: none; width: 40px; height: 40px; visibility: hidden; }
+.exsol.ink .exsdb { display: block; }   /* v4：成绩单点开的看图层：App 的草稿纸按钮画在这儿 */
+.exspg { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; cursor: zoom-in; padding: 12px 16px 32px; }
+.exsol.zoomed .exspg { cursor: zoom-out; }
+.exsin { width: calc(min(100%, 980px) * var(--z, 1)); margin: 0 auto; }
+.exsin img { display: block; width: 100%; height: auto; margin: 0 0 18px; border-radius: 8px; pointer-events: none; -webkit-user-drag: none; user-select: none; filter: invert(.86) hue-rotate(180deg) brightness(.95); }
+html[data-theme=day] .exsin img { filter: none; }
+.exscap { margin: 8px 0 10px; font-size: 15px; font-weight: 700; color: var(--muted); }
+.exsnote { margin: 6px 0; padding: 10px 12px; border-radius: 12px; border: 1px dashed var(--line2); font-size: 15px; line-height: 1.5; color: var(--muted); }
+
+@media (prefers-reduced-motion: reduce) { .app.exam .erail, .app.exam .eview, .app.exam .ecard, .exsure.on, .exmark.on, .exsol.on { animation: none; } }
+
+/* v5：小问给分。总分一行；"得分/满分"小牌（部分分中性描边，满分 / 0 分沿用对 / 错的颜色；审查后不用强调色，免得和"等判卷"混）；一问一行；估的分值一个淡淡的小字 */
+.exsum { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; padding: 12px 14px; border-radius: 14px; background: var(--surface2); }
+.exsum > small:first-child { margin-right: 4px; font-size: 14px; color: var(--muted); }
+.exsum b { font: 700 30px var(--mono); color: var(--ink); }
+.exsum span { font: 500 18px var(--mono); color: var(--muted); }
+.exsum > small { font-size: 14px; color: var(--muted); }
+.exst.exsc { font: 500 14px var(--mono); white-space: nowrap; }
+.exst.exsc b { font: 700 16px var(--mono); color: inherit; }
+.exst.exsc[data-p=full] { color: var(--ok); background: var(--ok-soft); }
+.exst.exsc[data-p=part] { color: var(--ink2); background: transparent; box-shadow: inset 0 0 0 1px var(--line2); }   /* 审查 3：部分分用中性描边，不和"等判卷"的橙、"错"的红混 */
+.exst.exsc[data-p=zero] { color: var(--no); background: color-mix(in srgb, var(--no) 14%, transparent); }
+.exst.exsc[data-p=u] { color: var(--blue); background: color-mix(in srgb, var(--blue) 14%, transparent); }
+.exest { flex: none; align-self: center; font-size: 12px; line-height: 1; color: var(--muted); border-bottom: 1px dotted var(--line2); cursor: help; }
+.exrow.haspt { flex-wrap: wrap; row-gap: 6px; }
+.exparts { list-style: none; flex: 1 0 100%; margin: 0 0 4px; padding: 8px 0 0 56px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+.exparts li { display: flex; align-items: baseline; gap: 8px; font-size: 14px; line-height: 1.45; }
+.exparts .expl { flex: none; min-width: 2.2em; font: 500 14px var(--mono); color: var(--muted); }
+.exparts .exps { flex: none; min-width: 4.8em; font: 700 14px var(--mono); color: var(--ink2); }
+.exparts .expw { flex: 1; min-width: 0; color: var(--ink2); }
+.exparts li[data-u] .exps { color: var(--blue); }
+.exparts .katex { font-size: 1.04em; }
+
+/* v6 草稿思路分析 */
+.exrow.hasana { flex-wrap: wrap; row-gap: 6px; }
+.exanab { flex: none; min-height: 40px; padding: 0 12px; border-radius: 12px; border: 1.5px solid var(--line2); font-size: 15px; color: var(--ink2); background: var(--bg); white-space: nowrap; }
+.exanab[aria-expanded=true] { background: var(--surface2); border-color: var(--ink2); }
+.exanab:active { transform: scale(.95); }
+.exana { flex: 0 0 calc(100% - 42px); box-sizing: border-box; min-width: 0; margin: 0 0 4px 42px; padding: 10px 12px 10px 14px; border-radius: 10px; background: var(--surface2); border-left: 3px solid var(--line2); cursor: auto; user-select: text; -webkit-user-select: text; }
+.exana[hidden] { display: none; }
+.exana p { margin: 0; font-size: 15px; line-height: 1.6; color: var(--ink2); white-space: pre-wrap; }
+.exana .katex { font-size: 1.04em; }
+.exanam { display: block; margin-top: 6px; font-size: 13px; line-height: 1.4; color: var(--muted); }
+
+/* v7 回看换题（kit/exam.js v11） */
+.app.exam.card { --rail: 288px; }   /* 成绩单：讲解页（新讲法 .xin）留下的宽左栏不带过来，进讲解前后版面一样 */
+.rvq { display: none; }   /* 不在回看时：不占位，底栏和以前逐像素一样 */
+.app.review.rvon:not(.exam) .bar .rvq:not([hidden]), .exsol.rv .rvq:not([hidden]) { display: flex; }
+.qbtn { flex: none; align-items: center; justify-content: center; gap: 6px; min-height: 48px; padding: 0 18px; border-radius: 24px; border: 1.5px solid var(--line2); background: var(--bg); color: var(--ink2); font: 700 16px var(--sans); white-space: nowrap; transition: transform var(--m-fast); }
+.qbtn.go { border-color: var(--acc); background: var(--acc); color: var(--on-acc); }
+.qbtn b { font: inherit; }
+.qbtn span { font: 600 15px var(--mono); }
+.qbtn span:empty { display: none; }
+.qbtn:active { transform: scale(.95); }
+#rvPrev { margin-right: 6px; } #rvNext { margin-left: 6px; }   /* 加上 .bar 的 gap 6：和 ◀ / ▶ 隔 12 */
+.app.review.rvon.rvtight .bar .rvq { padding: 0 12px; }
+.app.review.rvon.rvtight .bar .rvq span { display: none; }
+.app.review.rvon.rvwrap:not(.exam) .bar { flex-wrap: wrap; row-gap: 12px; }   /* 只留字也放不下：▶ ◀ 进度条一行照旧，两个钮换到下面一行（左上一题、右下一题） */
+.app.review.rvon.rvwrap:not(.exam) .bar::after { content: ''; order: 1; flex: 0 0 100%; height: 0; }
+.app.review.rvon.rvwrap:not(.exam) .bar .rvq { order: 2; margin: 0; }
+.app.review.rvon.rvwrap:not(.exam) .bar #rvNext { margin-left: auto; }
+/* v8 平时讲解的"下一题"（kit/shell.js v46 的 paintLq 加 .lqon）；下面这串 :not 是 JS 之外再挡一层 */
+#lqNext { display: none; margin-left: 6px; }
+.app.lqon:not(.exam):not(.mock):not(.none):not(.review):not(.gating):not(.redo):not(.reading) .bar #lqNext { display: flex; }
+.app.lqon.lqtight .bar #lqNext { padding: 0 12px; }
+.app.lqon.lqtight .bar #lqNext span { display: none; }
+.app.lqon.lqwrap:not(.exam):not(.mock):not(.none):not(.review):not(.gating):not(.redo):not(.reading) .bar { flex-wrap: wrap; row-gap: 12px; }
+.app.lqon.lqwrap:not(.exam):not(.mock):not(.none):not(.review):not(.gating):not(.redo):not(.reading) .bar::after { content: ''; order: 1; flex: 0 0 100%; height: 0; }
+.app.lqon.lqwrap .bar #lqNext { order: 2; margin: 0 0 0 auto; }
+.app.review .tag .pos { display: none; }   /* 回看里"今日题单第几道"没有意义 */
+/* 左栏"这题我做得怎样"：只在回看时；成绩单行的零件竖着排 */
+.rvbox { display: none; }
+.app.review.rvon:not(.exam) .rail > .rvbox:not(:empty), .exsol.rv .rvbox { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--bg); }
+.app.review.rvon:not(.exam) .rail > .rvbox:not(:empty) { flex: 0 0 auto; max-height: 38vh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
+.rvh { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 40px; }
+.rvh .exst { min-width: 0; }
+.rvh .exdet { flex: 1 1 auto; }
+.rvsp { flex: 1; }
+.rvh .exthumb { width: 64px; height: 48px; }
+.rvbox .rvdet { flex: none; font-size: 15px; line-height: 1.5; }
+.rvbox .exparts { flex: none; margin: 0; padding: 6px 0 0; }
+.rvbox .exparts li { flex-wrap: wrap; }
+.rvbox .exparts .exps { min-width: 3.6em; }
+.rvbox .exana { flex: none; margin: 0; cursor: auto; }
+.exsol.rv .rvbox { margin: 0 0 18px; padding: 12px 16px; }
+.exsol.rv .exspg { padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }   /* 底下两个钮不挡最后一行 */
+.exsol .rvq { position: absolute; z-index: 2; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+#svPrev { left: 16px; } #svNext { right: 16px; }
+.app:has(.exsol.on) .sheet { z-index: 64; }   /* 看图层里点缩略图：大图盖在看图层上面 */

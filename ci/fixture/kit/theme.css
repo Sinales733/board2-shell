@@ -1,9 +1,10 @@
 /* kit/theme.css：白天那一套（kit/theme.js 在 <html> 上写 data-theme="day"）。夜间就是 shell.css 原样，这里一条都不碰。
    底色是暖白纸色，字是近黑的暖墨；橙、蓝、绿、红各压深一档，保证在纸色上对比度 ≥ 4。
-   写死在各 css 里的深色（发光、深色背板、深色压暗的图）在这里逐条换；画面里 Kit.C 的颜色由 theme.js 换，kit 里写死的几种在这里按属性值换。 */
+   写死在各 css 里的深色（发光、深色背板、深色压暗的图）在这里逐条换；画面里 Kit.C 的颜色由 theme.js 换，kit 里写死的几种在这里按属性值换。
+   v4（2026-12-12）：--on-acc 从 #fffaf6 改成 #fff：强调色实底上的字对比从 4.45 到 4.62（≥ 4.5）。夜间不动。 */
 html[data-theme=day] {
   --bg: #f4f1ea; --surface: #ebe7de; --surface2: #e1dcd0; --ink: #1f1d1a; --ink2: #3b3833; --muted: #5c584f; --faint: #736e63;
-  --line: #d6cfc2; --line2: #c3bbac; --acc: #b85a33; --acc-soft: rgba(184, 90, 51, .12); --on-acc: #fffaf6;
+  --line: #d6cfc2; --line2: #c3bbac; --acc: #b85a33; --acc-soft: rgba(184, 90, 51, .12); --on-acc: #fff;
   --blue: #2b64a3; --ok: #2a7f4a; --ok-soft: rgba(42, 127, 74, .13); --no: #bd3d35;
   --inv: invert(1) hue-rotate(180deg) brightness(1.08);   /* 深色处理过的图（书页、原卷 q_dark、裁出的小图）翻回纸色 */
   color-scheme: light;

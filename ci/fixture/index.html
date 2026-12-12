@@ -12,8 +12,9 @@
 <link rel="stylesheet" href="kit/big.css?v=1">
 <link rel="stylesheet" href="kit/ask.css?v=9">
 <link rel="stylesheet" href="kit/phone.css?v=2">
-<link rel="stylesheet" href="kit/theme.css?v=3">
-<link rel="stylesheet" href="kit/draft.css?v=9">
+<link rel="stylesheet" href="kit/theme.css?v=4">
+<link rel="stylesheet" href="kit/draft.css?v=11">
+<link rel="stylesheet" href="kit/exam.css?v=10">
 <script src="kit/theme.js?v=2"></script>
 </head>
 <body>
@@ -28,6 +29,8 @@
       <button class="ic flag" id="btnFlag" data-aria="ui.flag"><svg viewBox="0 0 24 24"><path d="M6 21V4h11l-2 4 2 4H6"/></svg></button>
       <button class="ic" id="btnBook" data-aria="ui.book"><svg viewBox="0 0 24 24"><path d="M5 4h9a4 4 0 0 1 4 4v12H9a4 4 0 0 1-4-4zM5 16a4 4 0 0 1 4-4h9"/></svg></button>
     </header>
+    <!-- 考试模式回看（kit/exam.js v11）：从成绩单点进的讲解，左栏顶部"这题我做得怎样"（状态 / 得分、作答、小问分、思路分析、缩略图）；只在 .app.review 时出 -->
+    <div class="rvbox" id="rvBox"></div>
     <button class="stem" id="stem" data-aria="ui.scan"></button>
     <button class="stemtog" id="stemTog"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
     <div class="opts" id="opts"></div>
@@ -45,12 +48,27 @@
       <div class="mopts" id="mkOpts"></div>
       <div class="gbtns" id="mkBtns"></div>
     </div>
+    <!-- 考试模式（kit/exam.js）：做题屏的左栏（‹ 退出、卷子名、第几题；题干和选项 / 主观题的原卷长图、一行提示和「圈出答案」按钮），交卷后换成成绩单的数字 -->
+    <div class="erail" id="erail">
+      <header class="ehead"><button class="ic" id="exX" data-aria="ui.exam.exit"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><div class="ename" id="exName"></div><span class="epos" id="exPos"></span></header>
+      <div class="equ" id="exQ"><div class="estem" id="exStem"></div><div class="escan" id="exScan"></div><div class="eopts" id="exOpts"></div><p class="ehint" id="exHint" data-t="ui.exam.hintOpen" hidden></p><button class="exmk" id="exMk" hidden><svg viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="2"/></svg><span></span></button></div>
+      <div class="ecardl" id="exCardL"></div>
+    </div>
   </aside>
 
   <main class="main">
     <div class="stagewrap"><div class="stage" id="stage"></div><div class="empty" id="empty" data-t="ui.empty"></div><div class="gatemsg" id="gateMsg"></div>
       <!-- 补练的大画面：题图 / 解析图一张一页，左右翻、上下滑，点按或双指放大 -->
       <div class="mview" id="mkView"><div class="mpages" id="mkPages"></div><div class="mpd" id="mkPd"></div></div>
+      <!-- 考试模式：右边的原卷图（点一下放大、双指缩放）；交卷后换成成绩单，一行一题 -->
+      <div class="eview" id="exView"><div class="epg" id="exPg"><img id="exImg" alt="" draggable="false"></div></div>
+      <div class="ecard" id="exCard"></div>
+      <!-- 答题卡：全部题号的大格子（做过的实心、当前的描边，选择题和主观题之间空一段），底下右边交卷；点面板外（.esscrim）收起 -->
+      <div class="esscrim" id="exSheetScrim"></div>
+      <div class="esheet" id="exSheet" role="dialog" data-aria="ui.exam.strip">
+        <div class="estrip" id="exStrip" role="group" data-aria="ui.exam.strip"></div>
+        <div class="esfoot"><button class="qbtn go" id="exSub" data-t="ui.exam.submit"></button></div>
+      </div>
       <!-- 右上角：反馈气泡（重讲做好了出小点）；放重讲 / 读题时左边多一个 ‹ 回到原讲解 / 开讲前 -->
       <div class="fbx">
         <button class="ic" id="btnRedoX" data-aria="ui.fb.back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
@@ -59,9 +77,19 @@
     </div>
     <p class="cap" id="cap"></p>
     <div class="bar bar-a">
+      <!-- 考试模式回看（kit/exam.js v11）：两头的上一题 / 下一题，只在 .app.review 时出；#lqNext 平时讲解的下一题（kit/shell.js v46，.app.lqon 时出） -->
+      <button class="rvq qbtn" id="rvPrev" hidden></button>
       <button class="nav" id="btnPrev" data-aria="ui.prev"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
       <div class="track" id="track"><div class="segs" id="segs"></div><div class="thumb" id="thumb"></div><div class="tip" id="tip"></div></div>
       <button class="nav go" id="btnNext" data-aria="ui.next"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+      <button class="rvq qbtn go" id="rvNext"></button>
+      <button class="qbtn go" id="lqNext"></button>
+    </div>
+    <!-- 考试模式的底下一行（exam.js v12）：上一题 · 5 / 47 ▴（点了升起答题卡）· 下一题（最后一题是"交卷"，点了也是升起答题卡） -->
+    <div class="ebar" id="exBar">
+      <button class="qbtn" id="exPrev" data-t="ui.exam.prev"></button>
+      <button class="eqpos" id="exCardBtn" data-aria="ui.exam.strip" aria-expanded="false" aria-controls="exSheet"><span id="exBarPos"></span><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
+      <button class="qbtn go" id="exNext"></button>
     </div>
   </main>
 
@@ -139,6 +167,16 @@
   <div class="akpg" id="akPg"><button class="ic close" id="akPgX" data-aria="ui.close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><div class="akpgin" id="akPgIn"><img id="akPgImg" alt="" draggable="false"></div><div class="akpgz"><button class="ic" data-z="-1" data-aria="ui.ask.zoomOut"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button><button class="ic" data-z="1" data-aria="ui.ask.zoomIn"><svg viewBox="0 0 24 24"><path d="M6 12h12M12 6v12"/></svg></button></div></div>
   <button class="akhere" id="akHere" data-t="ui.ask.here"></button>
   <div class="toast" id="toast"></div>
+  <!-- 考试模式：交卷前确认一次（几道没作答 / 全都作答了），两个按钮：回去接着做、交卷 -->
+  <div class="exsure" id="exSure"><div class="exbox" role="dialog" aria-modal="true"><p id="exSureT"></p><div><button id="exSureBack" data-t="ui.exam.sureBack"></button><button id="exSureGo" data-t="ui.exam.submit"></button></div></div></div>
+  <!-- 考试模式（阶段 B）：圈选浮层——这题草稿纸导出的图铺满，拖一下或画个圈圈出答案，两指放大；× 不存、整张交（清掉框）、完成 -->
+  <div class="exmark" id="exMark" role="dialog" aria-modal="true"><header class="exmhead"><button class="ic" id="exMkX" data-aria="ui.close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><p data-t="ui.exam.markTip"></p><button id="exMkClr" data-t="ui.exam.markClear"></button><button id="exMkOk" data-t="ui.exam.markDone"></button></header>
+    <p class="exmlong" id="exMkLong" data-t="ui.exam.markLong" hidden></p>
+    <div class="exmpg" id="exMkPg"><p class="exmmsg" id="exMkMsg"></p><div class="exmin" id="exMkIn"><img id="exMkImg" alt="" draggable="false"><div class="exmbox" id="exMkBox"></div><svg id="exMkPath" viewBox="0 0 1 1" preserveAspectRatio="none"><polyline points=""/></svg></div></div></div>
+  <!-- 考试模式（阶段 B）：交卷前逐题导出主观题的草稿纸，数 k/n -->
+  <div class="exsnap" id="exSnap"><div role="status"><p data-t="ui.exam.snapping"></p><b id="exSnapN"></b><button id="exSnapX" data-t="ui.exam.snapCancel"></button></div></div>
+  <!-- 考试模式（阶段 C）：题目包的题没有讲解页，看原题图 + 官方解析图（上下滑，点一下放大、双指缩放），× 回去 -->
+  <div class="exsol" id="exSol" role="dialog" aria-modal="true"><header class="exmhead"><button class="ic" id="exSolX" data-aria="ui.close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><p id="exSolT"></p><span class="exsdb" id="exSolDb" aria-hidden="true"></span></header><div class="exspg" id="exSolPg"><div class="exsin" id="exSolIn"></div></div><button class="rvq qbtn" id="svPrev" hidden></button><button class="rvq qbtn go" id="svNext"></button></div>
 </div>
 <script src="vendor/gsap.min.js"></script>
 <script src="kit/player.js?v=10"></script>
@@ -151,9 +189,10 @@
 <script src="kit/read.js?v=6"></script>
 <script src="kit/xin.js?v=12"></script>
 <script src="kit/phone.js?v=2"></script>
-<script src="kit/shell.js?v=40"></script>
-<script src="kit/mock.js?v=3"></script>
+<script src="kit/shell.js?v=46"></script>
+<script src="kit/mock.js?v=8"></script>
+<script src="kit/exam.js?v=13"></script>
 <script src="kit/ask.js?v=11"></script>
-<script src="kit/draft.js?v=14"></script>
+<script src="kit/draft.js?v=22"></script>
 </body>
 </html>

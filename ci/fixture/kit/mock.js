@@ -1,8 +1,11 @@
-/* kit/mock.js：补练。做错一道真题，从同一小节拉几道模拟题来练；也能随时按小节进来练。补练题不做讲解：
+/* kit/mock.js：补练。（12-07 换成只有历年真题的新库：来源标签改读 ui.mock.src.exam，显示“哪年第几题”；stat 只数现库里还有的题，旧库记录留在 localStorage 不删。）做错一道真题，从同一小节拉几道模拟题来练；也能随时按小节进来练。补练题不做讲解：
    题图 → 点答案（或做完点“看解析”）→ 判对错 / 自己报 → 原书解析图 → 下一题。一组 3 道，做完可以再来一组。
    三个入口：讲完一道做错 / 不会的真题，左栏底下淡淡出一个入口（同小节，三级小节相同的优先）；薄弱点页每行最右一格；抽屉右上角的哑铃（科目 → 章 → 节，数学按讲次）。
-   题库 bank/mock/（另一个代理在建）：index.json 每个 tag 的题数；408 是 408/<科目>-<章>.<节>.json，数学是 math/L<两位讲次>.json，
-     每个文件 {tag, title, items: [{id, src, no, type, q, ans, sol: [...], sub, auto}]}，图片路径相对题库目录。题库里没有的 tag，相应入口不出。
+   题库 bank/mock/（2026-12-07 起只有 2009–2020 历年真题，src 都是 exam）：index.json 每个 tag 的题数；408 是 408/<科目>-<章>.<节>.json，数学是 math/L<两位讲次>.json，
+     每个文件 {tag, title, items: [{id, src, year, no, type, q, ans, sol: [...], sub, auto}]}，图片路径相对题库目录。题库里没有的 tag，相应入口不出。
+   v6（2026-12-07，考试模式阶段 C）：第四个入口——考试成绩单上做错的题（kit/exam.js）。start(tag, {back}) 带 back 时，退出补练（×）不回讲解而是调 back（回成绩单）；
+     新题推送这时留着（S.pendPush），等退出考试模式时再跳。
+   v7（2026-12-10）：408 本小节题库里没有题时放宽到同一章（tagsFor：cn-3.3 → 所有 cn-3.*）；每道题带 _tag，作答记录（hist、POST /mock）仍记在它自己的 tag 下。数学没有对应讲次照旧不出。
    地址带 ?bank=demo 用演示题库 bank/mock/_demo/（开发、测试用；作答存 data/mock/_demo/，本机记录也分开）。
    练习界面叠在讲解上面（.app.mock），讲解那一页原样留在底下：退出就回到进来之前那道题的那一步。不发 /state。
    作答单独记：本机 localStorage b2mock，电脑上 POST /mock（data/mock/<日期>.json，做错的进 data/mock/wrong.json）；不进真题的答题记录和当天小结。 */
@@ -62,13 +65,24 @@
     const m = String(q.unit || '').match(/^(ds|co|os|cn)-(\d+)\.(\d+)/); return m ? m[1] + '-' + m[2] + '.' + m[3] : null;
   }
   const sub3 = (q) => { const m = q && String(q.unit || '').match(/^[a-z]+-(\d+\.\d+\.\d+)/); return m ? m[1] : null; };
-  const has = (tag) => !!tag && !!M.idx[tag];
+  /* 本小节题库里没有题（408）：放宽到同一章（cn-3.3 → 所有 cn-3.*）。返回真正有题的那些 tag；数学没有就是没有。每道题的记录仍记在它自己的 tag 下 */
+  function tagsFor(tag) {
+    if (!tag) return [];
+    if (M.idx[tag]) return [tag];
+    const m = /^(ds|co|os|cn)-(\d+)\.\d+$/.exec(tag); if (!m) return [];
+    const pre = m[1] + '-' + m[2] + '.';
+    return Object.keys(M.idx).filter((t) => t.startsWith(pre));
+  }
+  const has = (tag) => tagsFor(tag).length > 0;
   const can = (q) => has(tagOf(q));
   /* 这一节：题数、做过几道、最近一次做对的几道 */
+  /* 换成只有历年真题的新库以后，本机记录里还留着旧库（王道课后题、张宇、八套卷）的题：只认 id 是新库格式的（408：<tag>-x<年>-c|s<题号>；数学：ex-<年>-<题号>），
+     旧记录原样留在 localStorage 里不删；演示题库（?bank=demo）不过滤 */
+  const inLib = (id) => DEMO || /^(?:(?:ds|co|os|cn)-\d+\.\d+-x\d{4}-[cs]\d+|ex-\d{4}-\d{2})$/.test(id);
   function stat(tag) {
-    let done = 0, ok = 0;
-    for (const id in M.hist) { const h = M.hist[id]; if (h && h.tag === tag) { done++; ok += h.ok === true; } }
-    return { n: (M.idx[tag] || {}).n || 0, done, ok };
+    let done = 0, ok = 0; const ts = tagsFor(tag);
+    for (const id in M.hist) { const h = M.hist[id]; if (h && ts.includes(h.tag) && inLib(id)) { done++; ok += h.ok === true; } }
+    return { n: ts.reduce((a, t) => a + ((M.idx[t] || {}).n || 0), 0), done, ok };
   }
   const secName = (tag) => {
     if (isMath(tag)) return (M.toc.math.names || {})[tag] || (M.idx[tag] || {}).title || tag;
@@ -144,16 +158,19 @@
     o = o || {}; if (!has(tag) || M.busy) return;
     M.busy = true;
     try {
-      const f = await loadTag(tag); if (!f.items.length) return;
+      const ts = tagsFor(tag), fs = await Promise.all(ts.map(loadTag));
+      const f = { items: [].concat(...fs.map((g, k) => g.items.map((x) => Object.assign({}, x, { _tag: ts[k] })))) }; if (!f.items.length) return;
       const prev = M.cur && M.cur.tag === tag ? M.cur.list.map((x) => x.id) : [];
       M.cur = { tag, sub: o.sub || (M.cur && M.cur.tag === tag ? M.cur.sub : null), list: pick(f.items, o.sub, prev), i: 0, res: [] };
-      if (!S.mock) { S.mock = true; const app = $('#app'); app.classList.add('mock'); app.classList.remove('mk-in'); void app.offsetWidth; app.classList.add('mk-in'); paintEnd(); }
+      if (!S.mock) { M.back = o.back || null; S.mock = true; const app = $('#app'); app.classList.add('mock'); app.classList.remove('mk-in'); void app.offsetWidth; app.classList.add('mk-in'); paintEnd(); }
       show(0);
     } finally { M.busy = false; }
   }
   function leave() {
     if (!S.mock) return;
     S.mock = false; M.cur = null; $('#app').classList.remove('mock', 'mk-in'); $('#mkPages').innerHTML = ''; paintEnd();
+    const b = M.back; M.back = null;
+    if (b) { b(); return; }   // 从考试成绩单进来的（v6）：回成绩单
     if (S.def) { A.paintTag(); A.fitRail(); }   // 补练时左栏藏着，题号那一行量不出宽度：回来重量一次
     if (S.pendPush) { const id = S.pendPush; S.pendPush = null; A.open(id, { fresh: true }).catch(() => {}); }
   }
@@ -163,11 +180,20 @@
   const auto = (x) => x.type === 'choice' && x.auto === true && /^[A-D]$/.test(String(x.ans || ''));
   /* 选择题都出 A–D（11-30）：答案靠得住的（auto）点了自动判；靠不住的（ans 空、auto 假）点了记下选的哪项、翻出解析，自己报对错 */
   const isCh = (x) => x.type === 'choice';
+  /* 来源小标签：真题写“哪一年第几题”（ui.json 的 ui.mock.src.<src>，带 {year} {no}）；没有这个键或题没有年份就退回“来源 题号” */
+  function srcLabel(x) {
+    const t = String(U('ui.mock.src.' + x.src)), ok = !/^‹/.test(t) && t !== '';
+    if (x.src === 'exam' && x.year != null && !/^ex-/.test(x.id)) {   // 408：no 是王道书里的习题序号，不是卷面题号，只写年份
+      const ty = String(U('ui.mock.src.examYear'));
+      if (!/^‹/.test(ty) && ty !== '') return ty.replace('{year}', x.year);
+    }
+    if (ok && x.year != null && x.no != null) return t.replace('{year}', x.year).replace('{no}', x.no);
+    return [ok ? t : x.src, x.no].filter((v) => v != null && v !== '').join(' ');
+  }
   function show(i) {
     const C = M.cur; C.i = i; C.st = 'ask'; C.me = null;
-    const x = it(), num = isMath(C.tag) ? String(secName(C.tag)).split(/\s/)[0] : C.tag.split('-')[1];
-    const sl = 'mock.src.' + x.src, srcName = /^‹/.test(U(sl)) ? x.src : U(sl);   // 来源要是缩写，ui.json 里有 mock.src.<缩写> 就换成那个名字，没有就照题库原样
-    $('#mkSrc').innerHTML = `<b>${esc(x.sub || num)}</b><small>${esc([srcName, x.no].filter((v) => v != null && v !== '').join(' '))}</small>`;
+    const x = it(), xt = x._tag || C.tag, num = isMath(xt) ? String(secName(xt)).split(/\s/)[0] : xt.split('-')[1];
+    $('#mkSrc').innerHTML = `<b>${esc(x.sub || num)}</b><small>${esc(srcLabel(x))}</small>`;
     $('#mkOpts').innerHTML = isCh(x) ? ['A', 'B', 'C', 'D'].map((k) => `<button class="mopt" data-k="${k}">${k}</button>`).join('') : '';
     pages([x.q], true); paint();
   }
@@ -188,8 +214,8 @@
   function judge(ok, o) {
     const C = M.cur, x = it(); C.res[C.i] = ok; C.st = 'done';
     const h = M.hist[x.id] || { n: 0, nOk: 0 }, t = new Date().toISOString();
-    M.hist[x.id] = { tag: C.tag, n: (h.n || 0) + 1, nOk: (h.nOk || 0) + (ok ? 1 : 0), ok, t }; store(LS, M.hist);
-    if (!S.quiet) A.post('/mock', Object.assign({ id: x.id, tag: C.tag, ok, self: !!o.self, skip: !!o.skip, t, date: A.today() }, DEMO ? { demo: true } : {}));
+    M.hist[x.id] = { tag: x._tag || C.tag, n: (h.n || 0) + 1, nOk: (h.nOk || 0) + (ok ? 1 : 0), ok, t }; store(LS, M.hist);
+    if (!S.quiet) A.post('/mock', Object.assign({ id: x.id, tag: x._tag || C.tag, ok, self: !!o.self, skip: !!o.skip, t, date: A.today() }, DEMO ? { demo: true } : {}));
     if (!o.self) Kit.audio.play(ok ? 'right' : 'wrong');
     if (C.i >= C.list.length - 1) setTimeout(() => Kit.audio.play('done'), o.self ? 0 : 500);   // 这一组做完了
     paint();
@@ -215,7 +241,7 @@
   /* ---------- 右边大画面：一张图一页，左右翻（解析多张），页里上下滑；点一下放大 / 还原，双指捏着缩放 ---------- */
   const view = $('#mkPages'), pd = $('#mkPd');
   function pages(srcs, fresh) {
-    const have = [...view.querySelectorAll('.mpg img')].map((im) => im.getAttribute('src'));
+    const have = [...view.querySelectorAll('.mpg img')].map((im) => im.dataset.src || im.getAttribute('src'));
     if (!fresh && srcs.slice(0, have.length).every((s, k) => s === have[k])) {   // 加解析：已有的题图那一页不重建，接在后面
       srcs.slice(have.length).forEach((s) => view.appendChild(pg(s)));
     } else {
@@ -229,7 +255,16 @@
   /* --nw：图原宽，窄图最多放大到 1.5 倍（不然几百像素宽的小图被拉成整页宽，发糊） */
   function pg(src) {
     const d = document.createElement('div'); d.className = 'mpg';
-    const im = new Image(); im.alt = ''; im.draggable = false; im.onload = () => { im.style.setProperty('--nw', im.naturalWidth + 'px'); lightCheck(im); }; im.src = src; d.appendChild(im); return d;
+    const im = new Image(); im.alt = ''; im.draggable = false; im.dataset.src = src;   // dataset.src 存原始地址：pages() 比对用它，重试改了 src 也不影响
+    im.onload = () => { im.style.setProperty('--nw', im.naturalWidth + 'px'); lightCheck(im); };
+    /* 套壳 App 里偶尔有一次请求失败，图就永远空白：失败自动重试 3 次（间隔 0.6 / 1.5 / 3 秒），地址后加 ?r=次数避开坏缓存；图已被换掉（不在页面里了）就不再试 */
+    let tries = 0;
+    im.onerror = () => {
+      if (tries >= 3) return;
+      const wait = [600, 1500, 3000][tries]; tries++;
+      setTimeout(() => { if (im.isConnected) im.src = src + (src.indexOf('?') < 0 ? '?' : '&') + 'r=' + tries; }, wait);
+    };
+    im.src = src; d.appendChild(im); return d;
   }
   /* 浅底的扫描图（原书解析）在暗色界面上刺眼：量一下平均亮度，偏亮就反色压暗（同原卷图 q.png 的压暗办法） */
   function lightCheck(im) {

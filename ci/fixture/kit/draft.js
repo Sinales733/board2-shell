@@ -66,7 +66,61 @@
      导出只读：不改笔迹、不改取景窗、不存盘。
      v14（2026-12-06，审查后小修）：App 的回复原样带回 id，req 和 id 都对上才认（页面重载后 req 重新数，晚到的旧回复不会把上一题的图配到这一题）；
      req 从一个随机数起数，重载前后撞号的机会也很小。App 回 empty、但这道题有旧的 v2 网页笔迹（屏幕上垫底看得见的那些）时，改用离屏 canvas 把 v2 笔迹画出来交回；
-     App 有原生笔迹时仍然只出原生的，不合成。 */
+     App 有原生笔迹时仍然只出原生的，不合成。
+   v15（2026-12-07，考试模式 kit/exam.js）：Board2.draftKey 有值时草稿纸按它存取（做题屏每题一份 x<作答时间戳>-<题号>，每次作答一套新纸），没值照旧（题号；补练里 _common）；
+     App 里 hookId 也盯 draftKey，一变就换纸；snap(key, {max}) 两个参数都可省（不传和以前一样：当前这份、最长边 2000），给了 key 就导那一份（不用打开）；
+     hasInk(key)：这份纸现在有没有笔迹（App 里看 native.update 报的 bounds，浏览器里看 v2 笔迹）；key 不是当前载入的那份返回 null（不知道）。
+   v16（2026-12-07，考试模式阶段 B 的圈选，kit/exam.js v2）：ABOVE 加上圈选浮层 #exMark、交卷整理遮罩 #exSnap（纸收着时盖住了 App 的草稿纸按钮也藏）；
+     snapBox(key)：snap(key) 现在会取纸面上哪一块 [x0, y0, x1, y1]（纸面坐标；规矩同 v13，四周留 40）。只在这份纸就是当前载入的那份、
+     取的是"全部笔迹包围盒"那一档（最长边 ≤ 3000）时知道，否则 null。圈完又往框外补写、包围盒变了时，exam.js 靠它把圈的位置换算到新图上。
+   v17（2026-12-07，考试模式阶段 B 审查 + 阶段 C，kit/exam.js v3）：ABOVE 再加交卷确认框 #exSure、看图层 #exSol（开着时网页不收笔；纸收着时 App 的草稿纸按钮也藏，开着时 App 的按钮一直在）；
+     浏览器里 snap 的结果多带 box（这张图在纸面上的范围）和 part（写得太长、只取了看得见的那块时为 true），exam.js 交卷裁圈选时拿 box 对、part 的交整张；
+     snapFit(key)：这份纸导出会不会太长（'fit' / 'big'，不是当前载入的那份 null）；
+     flush 发出去还没回来的那份记在 SENT：readDoc（导出别的题）先等它落地（最多 3 秒），再和电脑上、本机的比 t 取新的（上一题刚换走、POST 还没到时不会导出旧稿）。
+   v18（2026-12-07，考试模式终审，kit/exam.js v5；对照套壳 App 1.9 的 InkLayer.swift）：
+     App 报的新笔迹范围按纸存（NB，本机 localStorage b2draftNB，最多 300 份）。原因：收纸时网页发 state{open: false, id: null}，
+     App 先把题号置空、清画布，再在 closeUI 里报一次 update({bounds: null})；换纸时 load() 先报一次上一张纸的范围，读完盘才报对的。
+     以前 NV.bounds 被这些覆盖，刚收起的那份 hasInk / snapBox / snapFit 全变成"没字"。现在：sync 发出的题号一变，就记下这是哪份纸
+     （NV.id），App 再报到第 need 次（从收着打开 3 次：load 一次、openUI 一次、读完盘一次；开着换纸 2 次：load 一次、读完盘一次）
+     才算这份纸的；算数的每次都存进 NB，收纸 / 换纸那一刻再存一次。hasInk / snapBox / snapFit 对不是"当前打开、已确认"的那份读 NB。
+     App 回导出不带 id（36f31b9 那个 1.9 包）时只按 req 认（req 随机起数）；带 id 照旧 req 和 id 都要对上。
+     纸上面那几层一出现就立刻报 state，纸收着时也报：App 只在纸收着时按 covered 藏它的草稿纸按钮（开着时按钮一直在，要靠它收纸），
+     以前收着时只靠 400 毫秒的轮询。
+   v19（2026-12-07，考试模式回看，kit/exam.js v6）：交完卷从成绩单回看时，草稿纸用这次作答这一题的那张（他考试时写的字），不是平时那张：
+     成绩单点进的讲解（Board2.review.dk，review.q 是那道题）——S.exam 关着、题号对得上才用；成绩单点开的看图层（题目包的题，Board2.draftSol）。
+     优先级：做题屏 draftKey > 看图层 draftSol > 补练（_common）> 回看 review.dk > 平时（题号）。离开回看（回成绩单、关成绩单、从抽屉另开一题、空状态、开始作答）
+     这些值跟着变，keyNow 就换回平时那张；hookId 也盯 review / exam / draftSol，纸开着时一变就 watchId 换纸（App 先存上一张再读新的）。
+     App 里成绩单点开的看图层带 .ink：不算盖在纸上面的层（ABOVE 里是 #exSol:not(.ink)），App 的草稿纸按钮露着、画布盖住它也能写；
+     网页自己画的草稿纸在看图层底下，照旧算盖住。成绩单上网页的草稿纸按钮量不到（App 就藏它的按钮），所以这时报给 App 的按钮位置
+     换成看图层顶栏右边的占位 #exSolDb（kit/exam.js v6），App 在那儿画它的草稿纸按钮。
+   v20（2026-12-07，草稿纸翻页，kit/exam.js v7；方案 design/考试模式.md "草稿纸翻页"一节）：一道题的草稿是一本，能翻页、能加空白页。
+     页的键：平时 <题号>（第 1 页，原来那份）、<题号>_2、<题号>_3……；考试每次作答 x<作答时间戳 12 位>-<题号>[_n]（演示 xd…）。
+       键只用字母数字 - _（server.py 的 DRAFT_ID、App 的 InkStore.key 都原样认，不会被截断改名），一眼看得出哪道题、哪次作答、第几页。
+     一本里有：有笔迹的页 + 当前场景自己的那页（+ 这一场景里刚加、还没写的页）。没写过字的作答页不进本子。
+     顺序：平时的页在前，各次作答按作答时间在后；同一来源按页码。场景（keyNow 原来的优先级）：
+       做题屏 draftKey：只有这次作答这道题的页，默认这次最后写过的那页（没写过第一页）；
+       看图层 draftSol / 回看 review.dk：整本，默认停在给的那页（exam.js 给交上去的那页）；平时 Board2.id：整本，默认最近写过的那页；补练 _common 不分页。
+     翻页 / 加页的控件在工具条 #dtool 里（工具条在 App 的让出区里，纸开着时点得到；按钮照旧抬起就生效，一次点击）：‹ n/N › ＋。只有一页时 ‹ › 灰着（v20.1：整组高度不随页数变，＋ 不挪位置）；补练没有。
+       翻页 = 换一张纸：keyNow 换成那一页的键，watchId 照旧（网页报新键，App 先存上一张再读新的）。加页加在当前场景自己的来源里（平时加平时页、做题 / 回看加那次作答的页），
+       页码取这一来源已知最大的再加一（加过没写的也算，不重号）。
+     整本有哪些页：本机知道的（b2draftPg 记的写过 / 加过的页、NB、本机暂存的 v2）+ 电脑上的 GET /draft/pages?q=<题号>（server.py，按 data/draft/ 的文件列，换设备 / 清了本机也找得回来）。
+       有没有字以最新的那条为准（时刻比）：电脑列的、App 报的范围（NB）、本机写 / 清空的记录、本机暂存的 v2；浏览器里正开着的那张、App 里正开着且已读完盘的那张以现在为准。
+       App 离线时电脑那份拿 App 缓存的旧回复或 504，只用本机知道的，照样能翻。
+     最后写字的时刻：App 读完这张纸以后再报的范围（不是读盘那几次）有字 = 写了一笔；浏览器里抬笔；再和电脑上那份存盘的时刻取晚的。
+     打开草稿纸先 load 再报 state（以前先按上一张的键报了一次，App 会先读上一张再换，换纸时的范围计数会被打乱）。
+   v20.1（2026-12-07，独立审查后）：App 回报的"写了一笔"只认 undo === true（读盘、换纸、从电脑拉回、收纸前 App 都先清撤销记录，报的是 false）；
+     换纸后 App 还没处理到这次换纸之前来的 undo = true 记在上一张（抬笔后马上翻页）。平时场景不默认停在还在做 / 图没传完的那次作答的页（Kit.exam.busyDrafts）。
+     复核后：NV.prev 是"App 画布上现在那张"——App 还没回过话（NV.n === 0）又换一次纸，prev 不跟着改（抬笔后连点两下 ›，那一笔不再记到中间路过的那页）；
+     连翻回到原来那页（› 再 ‹）时 prev 和 id 一样，那一笔也记在它身上。
+   v22（2026-12-12，换题后纸上留着上一题草稿的一部分；草案 examux/bug/patch.md）：
+     1 load() 换上占位稿当场 render()：网页自己那层画布上一张纸的样子马上擦掉，不等电脑那份回来（浏览器里整张旧字会留到 GET /draft 回来）。
+     2 App 里：App 读完这张纸（update 报到第 need 次）而且报的是空纸（范围是空的）时，隔两帧用 1.9 已有的 zoomTo 以屏幕中心为准放大 5%，
+       150 毫秒后推回原来的取景窗，逼 PencilKit 按现在的笔迹重画瓦片（推断：收纸时清画布和藏起来在同一拍，旧瓦片可能留着）。有笔迹的纸 App 自己会换笔迹重画，
+       而且推缩放看得见，不推；隔的那两帧里 App 又报这张纸有笔迹了、网页这层有旧稿（v2 笔画，等电脑那份回来再看）也不推。推之前 App 报过落笔就不推；
+       推出去以后落笔：等笔停 800ms 再推回。推出去以后 App 报来的取景窗既不是推到的也不是原来的（他自己挪了纸）：不推回。换纸 / 收纸前先推回。
+       一次只推一个（上一次没收尾不叠推），推到的取景窗不进网页的 V（工具条缩放数字不闪、什么记录里都不存它），下一次推的"原来的取景窗"不会拿推过的。
+       localStorage b2inkNudge = '0' 关掉（真机对比用）。
+*/
 (function () {
   'use strict';
   const $ = (s) => document.querySelector(s);
@@ -106,6 +160,7 @@
     more: '<circle cx="6" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="18" cy="12" r="1.4"/>',
     close: '<path d="M6 6l12 12M18 6L6 18"/>',
     clear: '<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/>',
+    prev: '<path d="M14.5 6l-6 6 6 6"/>', next: '<path d="M9.5 6l6 6-6 6"/>', add: '<path d="M12 6v12M6 12h12"/>',   // v20 翻页
   };
   const svg = (k) => `<svg viewBox="0 0 24 24">${ICO[k]}</svg>`;
   const root = document.createElement('div'); root.id = 'draft'; root.className = 'draft';
@@ -114,6 +169,7 @@
   const btn = document.createElement('button'); btn.id = 'draftBtn'; btn.className = 'ic dbtn'; btn.innerHTML = svg('btn');
   const tool = document.createElement('div'); tool.id = 'dtool'; tool.className = 'dtool';
   tool.innerHTML = `<div class="dgrip" data-a="grip" role="separator">${svg('grip')}</div>`
+    + `<div class="dpg one" hidden><button class="ic" data-a="pgPrev">${svg('prev')}</button><span class="dpn"></span><button class="ic" data-a="pgNext">${svg('next')}</button><button class="ic" data-a="pgAdd">${svg('add')}</button></div>`   // v20 翻页
     + `<button class="ic" data-a="pen">${svg('pen')}</button><button class="ic" data-a="eraser">${svg('eraser')}</button>`
     + `<button class="ic dcol" data-a="color"><i></i></button><button class="ic" data-a="undo">${svg('undo')}</button>`
     + `<button class="ic dclr" data-a="clear">${svg('clear')}</button>`
@@ -158,7 +214,26 @@
     const b = T('zoom'); b.querySelector('span').textContent = n + '%';
     b.setAttribute('aria-label', String(U('ui.draft.zoom') || '').replace('{n}', n));
   }
-  const NV = { undo: false, bounds: null };   // App 回报的：新笔迹能不能撤销、新笔迹在纸面上的范围 [x0, y0, x1, y1]
+  let RT = null;   // v22：推缩放还没收尾的那一次（见 retile）
+  const NV = { undo: false, bounds: null, id: null, n: 0, need: 0, prev: null };   // App 回报的：新笔迹能不能撤销、新笔迹在纸面上的范围 [x0, y0, x1, y1]；id / n / need 见 v18；prev：换纸前那张（v20.1）
+  /* v18：App 报的范围按纸存（App 收纸后报 null、换纸时先报上一张的，见头注释）。NB = {纸: {b: [x0, y0, x1, y1] | null, t}} */
+  const NBKEY = 'b2draftNB', NB = stored(NBKEY, {});
+  const okB = (b) => (Array.isArray(b) && b.length === 4 && b.every((v) => v !== null && v !== '' && isFinite(+v)) ? b.map(Number) : null);
+  let nbT = 0;
+  function keepNB(id, b) {
+    if (!id) return;
+    NB[id] = { b: okB(b), t: Date.now() };
+    clearTimeout(nbT); nbT = setTimeout(saveNB, 200);
+  }
+  function saveNB() {
+    clearTimeout(nbT); nbT = 0;
+    const ks = Object.keys(NB); if (ks.length > 300) ks.sort((a, c) => NB[a].t - NB[c].t).slice(0, ks.length - 300).forEach((k) => delete NB[k]);
+    store(NBKEY, NB);
+  }
+  addEventListener('pagehide', () => { if (nbT) saveNB(); });
+  const nvOK = () => !!NV.id && NV.n >= NV.need;   // App 已经读完这份纸、报的是它的
+  /* 这份纸在 App 里新笔迹的范围：{b: 范围 | null}；不知道（App 里没打开过、本机没存过，或者不在 App 里）→ null */
+  function natB(id) { if (!NI()) return null; if (NV.id === id && nvOK()) return { b: okB(NV.bounds) }; return NB[id] ? { b: okB(NB[id].b) } : null; }
   function paintUndo() { T('undo').disabled = NI() ? !NV.undo : !D.hist.length; }
   /* 纸上面那几层（工具条、草稿纸按钮、弹层、问答面板、抽屉……）在屏幕上的位置：App 在这些地方不收笔、不显示新字 */
   /* 键盘弹出时页面会在屏幕上整体错开（visualViewport.offsetTop）：报给 App 的位置要换成屏幕上的 */
@@ -176,15 +251,24 @@
   let lastSent = '';
   function sync(force) {
     if (!NI()) return;
-    const br = btn.getBoundingClientRect();
-    /* 网页的草稿纸按钮在 App 里只占位；它所在的地方被抽屉、问答面板这些层盖住时告诉 App，App 的按钮也跟着藏（和网页按钮被盖住一样） */
+    const br = (document.querySelector('#exSol.ink.on #exSolDb') || btn).getBoundingClientRect();   // v19：成绩单点开的看图层：按钮放在它顶栏右边的占位
+    /* 网页的草稿纸按钮在 App 里只占位；它所在的地方被抽屉、问答面板这些层盖住时告诉 App，App 的按钮也跟着藏（和网页按钮被盖住一样）。
+       App 只在纸收着时照 covered 藏（InkLayer.swift placeToggle）；纸开着时它的按钮一直在（要靠它收纸），开着时只挪开、不压让出区 */
     let covered = false;
     try {   // 按钮本身 visibility:hidden，取它中心点下面看得见的那个元素：属于这几层之一就是被盖住了
       if (br.width > 0) { const hit = document.elementFromPoint(br.left + br.width / 2, br.top + br.height / 2); covered = !!(hit && ABOVE.some((k) => { const el = hit.closest(k); return !!el && el.classList.contains('on'); })); }
     } catch (e) {}
     const m = { k: 'state', open: D.open, id: D.open ? D.id : null, tool: ui.tool, color: ui.color, finger: !!ui.finger, theme: theme(), view: { x: V.x, y: V.y, z: V.z }, rects: D.open ? aboveRects() : [],
       btn: [br.left - vvOff()[0], br.top - vvOff()[1], br.width, br.height], covered, labels: { open: U('ui.draft.open'), close: U('ui.draft.close') } };
-    const js = JSON.stringify(m); if (js === lastSent && !force) return; lastSent = js; m.ts = Date.now(); tell(m);   // ts：发出时刻（App 量"晚到"用），不参与比较
+    const js = JSON.stringify(m); if (js === lastSent && !force) return; lastSent = js; m.ts = Date.now();   // ts：发出时刻（App 量"晚到"用），不参与比较
+    if (m.id !== NV.id) {   // v18：收纸 / 换纸：这份纸最后的范围先存下（App 收到以后会报 null 或上一张的）；之后报到第 need 次才算新的这份
+      if (NV.id && nvOK()) keepNB(NV.id, NV.bounds);
+      /* 复核：prev = App 画布上现在那张。App 自上次换纸还没回过话（n === 0）就又换：它还没处理到上一次换纸，画布还是 prev，不改 */
+      NV.need = NV.id ? 2 : 3; if (NV.n > 0 || !NV.prev) NV.prev = NV.id; NV.id = m.id; NV.n = 0;
+      if (RT) rtEnd(RT);   // v22：推着缩放就换纸 / 收纸：先推回（App 按到达顺序处理，存上一张时已经是原来的取景窗）
+      if (m.id) ZW = { v: { x: m.view.x, y: m.view.y, z: m.view.z }, seq: natSeq };   // 新那张纸的取景窗随 state 发过去，App 回话之前按它算
+    }
+    tell(m);
   }
   function flash(a) { const b = T(a); tool.querySelectorAll('.flash').forEach((x) => x.classList.remove('flash')); void b.offsetWidth; b.classList.add('flash'); clearTimeout(b._ft); b._ft = setTimeout(() => b.classList.remove('flash'), 700); }
 
@@ -229,11 +313,12 @@
     if (fx) { if (btn.parentNode !== fx) fx.insertBefore(btn, fx.firstChild); }
     else if (btn.parentNode !== document.body) { document.body.appendChild(btn); Object.assign(btn.style, { position: 'fixed', right: '16px', top: '12px' }); }
   }
-  setInterval(() => { layout(); watchId(); sync(); }, 400);
-  /* 纸上面那几层（问答面板、抽屉、原卷、提示条）一出现 / 消失就立刻报给 App，不等上面 400 毫秒的轮询 */
+  setInterval(() => { layout(); if (!D.open) keyNow(); watchId(); sync(); }, 400);   // v20：纸收着时也认一下场景（先去电脑上取这道题有哪些页）
+  /* 纸上面那几层（问答面板、抽屉、原卷、提示条、考试的浮层）一出现 / 消失就立刻报给 App，不等上面 400 毫秒的轮询。
+     开着时报的是让出区（rects）；收着时报的是 covered（App 只在收着时按它藏草稿纸按钮，开着时按钮一直在） */
   if (NI()) {
-    const isAbove = (t) => t && t.nodeType === 1 && (ABOVE.some((k) => t.matches(k)) || t.classList.contains('toast'));
-    new MutationObserver((ms) => { if (D.open && ms.some((m) => isAbove(m.target))) sync(); })
+    const isAbove = (t) => t && t.nodeType === 1 && (ABOVE.some((k) => t.matches(k)) || t.id === 'exSol' || t.classList.contains('toast'));
+    new MutationObserver((ms) => { if (ms.some((m) => isAbove(m.target))) sync(); })   // v18：纸收着时也报（App 收着时才按 covered 藏按钮）
       .observe(document.documentElement, { attributes: true, attributeFilter: ['class'], subtree: true });
     new MutationObserver(() => { if (D.open) sync(); }).observe(document.body || document.documentElement, { childList: true });
   }
@@ -250,7 +335,7 @@
   }
   (function hookId() {   // 原生笔迹：Board2.id / Board2.mock 一被改就立刻 watchId（不然换题后最长 0.4 秒内写的字会记到上一题）
     const S = B(); if (!NI() || !S || S.__b2DraftHook) return; S.__b2DraftHook = 1;
-    ['id', 'mock'].forEach((k) => {
+    ['id', 'mock', 'draftKey', 'review', 'exam', 'draftSol'].forEach((k) => {   // v19：回看（成绩单点进的讲解、看图层）也换纸
       let v = S[k];
       try {
         Object.defineProperty(S, k, { configurable: true, enumerable: true, get() { return v; },
@@ -276,12 +361,191 @@
   }
 
   /* ---------- 打开、收起、换题 ---------- */
-  const keyNow = () => { const b = B(); return b && b.id && !b.mock ? b.id : '_common'; };
+  /* 现在是哪个场景、这个场景自己的那页（keyNow 原来的优先级：做题屏 draftKey > 看图层 draftSol > 补练 _common > 回看 review.dk > 平时题号）；补练、没题 → null（不分页） */
+  function sceneOf() {
+    const b = B(); if (!b) return null;
+    if (b.draftKey) return { t: 'exam', key: b.draftKey };   // 考试模式做题屏（kit/exam.js）
+    if (b.draftSol) return { t: 'sol', key: b.draftSol };   // v19：成绩单点开的看图层（题目包的题）：这次作答这一题的那张
+    if (b.mock) return null;
+    const rv = !b.exam && b.review; if (rv && rv.dk && rv.q === b.id) return { t: 'rv', key: rv.dk };   // v19：成绩单点进的讲解：这次作答这一题的那张
+    return b.id ? { t: 'plain', key: b.id } : null;
+  }
+  const keyNow = () => {
+    const sc = sceneOf(); if (!sc) return '_common';
+    const bk = book(sc);
+    return bk ? bk.cur : sc.key;
+  };
+
+  /* ---------- v20 翻页：一题一本（规矩见头注释 v20） ---------- */
+  const DEMO = /[?&]exam=demo(?:&|$)/.test(location.search);
+  const QID = /^(?:m?\d{4}|wd\d)-[0-9A-Za-z-]{1,20}$/;
+  const PKEY = /^(?:(xd?\d{12})-)?(.+?)(?:_(\d{1,3}))?$/;
+  const PG_MAX = 99;   // 一个来源最多加到第几页
+  /* 键 → {k, run（作答前缀，平时为空）, q（题号）, n（第几页）, base（这一来源第 1 页的键）, ts（作答时间戳，排先后用）}；不是题的键 → null */
+  function pgOf(k) {
+    if (typeof k !== 'string') return null;
+    const m = PKEY.exec(k); if (!m || !QID.test(m[2])) return null;
+    const n = m[3] ? +m[3] : 1; if (m[3] && n < 2) return null;
+    const run = m[1] || '';
+    return { k, run, q: m[2], n, base: (run ? run + '-' : '') + m[2], ts: run.replace(/^xd?/, '') };
+  }
+  const pgKey = (base, n) => (n > 1 ? base + '_' + n : base);
+  /* 本机记的页：{键: {w: 最后写字的时刻, c: 清空的时刻, a: 加这一页的时刻}}（毫秒） */
+  const PGKEY = 'b2draftPg', PG = stored(PGKEY, {});
+  let pgT = 0;
+  function pgSet(k, o) { if (!pgOf(k)) return; PG[k] = Object.assign({}, PG[k], o); clearTimeout(pgT); pgT = setTimeout(pgSave, 300); }
+  function pgSave() {
+    clearTimeout(pgT); pgT = 0;
+    const ks = Object.keys(PG), t = (k) => Math.max(PG[k].w || 0, PG[k].c || 0, PG[k].a || 0);
+    if (ks.length > 1500) ks.sort((a, c) => t(a) - t(c)).slice(0, ks.length - 1500).forEach((k) => delete PG[k]);
+    store(PGKEY, PG);
+  }
+  addEventListener('pagehide', () => { if (pgT) pgSave(); });
+  /* 电脑上列出来的（GET /draft/pages）：{题号: {at, p: 正在取, pages: {键: {t, ink}} | null}} */
+  const SL = {}; let slOff = false;
+  function fetchPages(q, force) {
+    const s = SL[q] || (SL[q] = { at: 0, p: null, pages: null });
+    if (s.p) return s.p;
+    if (slOff || (!force && Date.now() - s.at < 10000)) return Promise.resolve(s.pages);
+    s.p = fetch('draft/pages?q=' + encodeURIComponent(q) + '&t=' + Date.now()).then(async (r) => {
+      if (r.status === 404) { slOff = true; return s.pages; }   // 8409 还是旧 server.py：不再问，只用本机知道的
+      if (!r.ok) return s.pages;   // App 离线又没缓存（504）、没连上：只用本机知道的
+      const j = await r.json().catch(() => null); if (!j || !Array.isArray(j.pages)) return s.pages;
+      const out = {};
+      j.pages.forEach((x) => {
+        const p = x && pgOf(x.k); if (!p || p.q !== q) return;
+        const o = out[x.k] || { t: 0, ink: false }; o.t = Math.max(o.t, +x.t || 0); o.ink = o.ink || !!x.ink; out[x.k] = o;   // 同一页 v2 和 pk 两份：有一份有字就算有
+      });
+      const old = s.pages || {};
+      Object.keys(old).forEach((k) => { if (old[k].loc && (!out[k] || old[k].t > out[k].t)) out[k] = old[k]; });   // 本机刚存上去、列表里还是旧的：留本机记的
+      s.pages = out; s.at = Date.now(); return out;
+    }).catch(() => s.pages).finally(() => { s.p = null; bookRefresh(q); });
+    return s.p;
+  }
+  /* 浏览器里存上电脑的那一页：列表里跟着改（不用等下一次去电脑上取） */
+  function slNote(k, doc) { const p = pgOf(k); if (!p) return; const s = SL[p.q] || (SL[p.q] = { at: 0, p: null, pages: null }); s.pages = s.pages || {}; s.pages[k] = { t: doc.t || Date.now(), ink: docInk(doc), loc: true }; }
+  const docInk = (d) => !!d && Array.isArray(d.s) && d.s.some((x) => x && !x.e);
+  function here(id) { return D.id === id && !!D.doc && !D.doc.ph; }
+  /* 一页：有没有字（true / false / null 不知道）、最后写字的时刻 w */
+  function pinfo(k) {
+    const p = pgOf(k), s = p && SL[p.q] && SL[p.q].pages ? SL[p.q].pages[k] : null, g = PG[k] || {}, nb = NI() ? NB[k] : null;
+    const ev = [];   // [时刻, 有没有字]：取最新的那条
+    if (s) ev.push([s.t || 0, !!s.ink]);
+    if (nb) ev.push([nb.t || 0, !!okB(nb.b)]);
+    if (g.w) ev.push([g.w, true]);
+    if (g.c) ev.push([g.c, false]);
+    const loc = stored(LKEY + k, null); if (loc && loc.doc) ev.push([loc.doc.t || 0, docInk(loc.doc)]);
+    let ink = null, t = -1;
+    ev.forEach(([tt, v]) => { if (tt >= t) { t = tt; ink = v; } });
+    if (!NI() && here(k)) ink = docInk(D.doc) || !!(D.cur && D.cur.st && !D.cur.st.e && D.cur.st.p.length);   // 浏览器里正开着的这张：以现在为准
+    if (NI() && NV.id === k && nvOK()) ink = !!okB(NV.bounds);   // App 里正开着、读完盘的这张：以 App 刚报的为准
+    return { ink, w: Math.max(g.w || 0, s && s.ink ? s.t || 0 : 0) };
+  }
+  /* 这道题本机 + 电脑知道的所有页的键（run 不是 null 时只要这一次作答的）；演示的作答（xd）只在演示里算 */
+  function keysOf(q, run) {
+    const ks = new Set();
+    const add = (k) => { const p = pgOf(k); if (p && p.q === q && (run === null || p.run === run) && (DEMO || !p.run.startsWith('xd'))) ks.add(k); };
+    const s = SL[q] && SL[q].pages; if (s) Object.keys(s).forEach(add);
+    Object.keys(PG).forEach(add); Object.keys(NB).forEach(add);
+    try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.indexOf(LKEY) === 0) add(k.slice(LKEY.length)); } } catch (e) {}
+    return ks;
+  }
+  const byOrder = (a, b) => (a.run ? 1 : 0) - (b.run ? 1 : 0) || (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0) || (a.run < b.run ? -1 : a.run > b.run ? 1 : 0) || a.n - b.n;
+  /* 一本：有字的页 + keep 里的（场景自己的那页、刚加的、正在看的），排好序 */
+  function listFor(q, run, keep) {
+    const ks = keysOf(q, run), kp = new Set(keep.filter((k) => { const p = pgOf(k); return p && p.q === q && (run === null || p.run === run); }));
+    kp.forEach((k) => ks.add(k));
+    return [...ks].map((k) => Object.assign({}, pgOf(k), pinfo(k))).filter((x) => x.ink === true || kp.has(x.k)).sort(byOrder);
+  }
+  /* 当前这本：sig = 场景 + 自己的那页；cur 正在看的那页；touched 这一场景里翻过 / 加过（电脑的列表晚到时不再替他换页） */
+  const BK = { sig: null, t: null, q: null, run: null, own: null, cur: null, list: [], added: [], touched: false };
+  const bkKeep = () => [BK.own, BK.cur, ...BK.added];
+  function bkList() { BK.list = listFor(BK.q, BK.run, bkKeep()); }
+  const busyRuns = () => { try { return Kit.exam && Kit.exam.busyDrafts ? new Set(Kit.exam.busyDrafts()) : null; } catch (e) { return null; } };   // exam.js v7.1：还在做 / 图没传完的作答前缀
+  function bkDefault() {
+    if (BK.t === 'rv' || BK.t === 'sol') return BK.own;   // 回看：exam.js 给的那页（交上去的那页）
+    const busy = BK.t === 'plain' ? busyRuns() : null;   // v20.1：平时不默认停在还有图没传完 / 还在做的那次作答的页（翻得到），免得平时写的字混进待补传的图
+    let best = null; BK.list.forEach((x) => { if (x.ink === true && x.w > 0 && !(busy && x.run && busy.has(x.run)) && (!best || x.w > best.w)) best = x; });   // 做题屏 / 平时：最后写过的那页
+    return best ? best.k : BK.own;
+  }
+  function book(sc) {
+    const p = pgOf(sc.key); if (!p) return null;   // 不是题的键（不该有）：不分页
+    const sig = sc.t + '|' + sc.key;
+    if (BK.sig !== sig) {
+      Object.assign(BK, { sig, t: sc.t, q: p.q, run: sc.t === 'exam' ? p.run : null, own: sc.key, cur: null, added: [], touched: false });
+      bkList(); BK.cur = bkDefault(); bkList();
+      fetchPages(p.q); paintPager();
+    }
+    return BK;
+  }
+  /* 电脑的列表到了：本子重排；还没翻过、纸收着时默认页跟着换（纸开着不替他换，免得写到一半纸没了） */
+  function bookRefresh(q) {
+    if (!BK.sig || BK.q !== q) return;
+    bkList();
+    if (!BK.touched && !D.open) { BK.cur = bkDefault(); bkList(); }
+    paintPager();
+  }
+  function curBook() { const sc = sceneOf(); return sc ? book(sc) : null; }
+  function goPage(k) {
+    const bk = curBook(); if (!bk || !bk.list.some((x) => x.k === k)) return false;
+    bk.cur = k; bk.touched = true; bkList(); paintPager(); watchId(); return true;
+  }
+  function flip(d) { const bk = curBook(); if (!bk) return; const i = bk.list.findIndex((x) => x.k === bk.cur), j = i + d; if (i < 0 || j < 0 || j >= bk.list.length) return; goPage(bk.list[j].k); }
+  /* 加一页：加在当前场景自己的来源里（平时 → 平时页，做题 / 回看 → 那次作答的页），页码 = 这一来源已知最大的 + 1，接着翻到它 */
+  function nextN(bk) {
+    const src = pgOf(bk.own); let n = 1;
+    keysOf(bk.q, src.run).forEach((k) => { const p = pgOf(k); if (p.run === src.run && p.n > n) n = p.n; });
+    bk.list.forEach((x) => { if (x.run === src.run && x.n > n) n = x.n; });
+    return n + 1;
+  }
+  function addPage() {
+    const bk = curBook(); if (!bk) return null;
+    const n = nextN(bk); if (n > PG_MAX) return null;
+    const k = pgKey(pgOf(bk.own).base, n);
+    pgSet(k, { a: Date.now() }); bk.added.push(k);
+    bk.cur = k; bk.touched = true; bkList(); paintPager(); watchId();
+    return k;
+  }
+  /* 给 exam.js：key 所在这一来源（o.all：整本）的页，含 key 自己（没字也列） */
+  function pagesOf(key, o) {
+    const p = pgOf(key); if (!p) return [{ k: key, n: 1, run: '', ink: hasInk(key), w: 0 }];
+    return listFor(p.q, o && o.all ? null : p.run, [key]);
+  }
+  async function pagesAsync(key, o) {
+    const p = pgOf(key); if (p) await Promise.race([fetchPages(p.q, true), new Promise((r) => setTimeout(r, 2500))]);
+    return pagesOf(key, o);
+  }
+  /* 写了一笔（App 读完纸以后又报有字 / 浏览器抬笔）、清空了：记本机 */
+  function noteWrite(k) { if (pgOf(k)) { pgSet(k, { w: Date.now() }); if (BK.sig && pgOf(k).q === BK.q) { bkList(); paintPager(); } } }
+  function noteClear(k) { if (pgOf(k)) { pgSet(k, { c: Date.now() }); if (BK.sig && pgOf(k).q === BK.q) { bkList(); paintPager(); } } }
+  /* 工具条上的翻页控件：‹ n/N › ＋；只有一页只出 ＋；没有本子（补练）整个藏起来。高度变了重新排工具条（报给 App 的让出区跟着变） */
+  let pgSig = '';
+  function paintPager() {
+    const el = tool.querySelector('.dpg'); if (!el) return;
+    const bk = sceneOf() && BK.sig ? BK : null;
+    let sig = 'none';
+    if (!bk) el.hidden = true;
+    else {
+      const N = bk.list.length, i = Math.max(0, bk.list.findIndex((x) => x.k === bk.cur)), cur = bk.list[i];
+      el.hidden = false; el.classList.toggle('one', N <= 1);
+      const lab = el.querySelector('.dpn'); lab.textContent = (i + 1) + '/' + N; lab.classList.toggle('x', !!(cur && cur.run));   // 作答的页：数字用强调色
+      lab.setAttribute('aria-label', String(U('ui.draft.pgN') || '').replace('{n}', i + 1).replace('{m}', N));
+      T('pgPrev').disabled = i <= 0; T('pgNext').disabled = i >= N - 1; T('pgAdd').disabled = nextN(bk) > PG_MAX;
+      ['pgPrev', 'pgNext', 'pgAdd'].forEach((a) => T(a).setAttribute('aria-label', U('ui.draft.' + a)));
+      sig = [N, i, N <= 1].join();
+    }
+    if (sig !== pgSig) { pgSig = sig; if (D.open) layout(); }
+  }
   async function open() {
+    /* v20：先定这一页（本子可能这时才建起来，建的时候会重排工具条；纸还没算开着，不会按上一张的键报 state），再换好这一页才报 state
+       （以前先按上一张的键报了一次 open，App 会先读上一张再换，换纸时的范围计数会被打乱） */
+    const k = keyNow();
     D.open = true; root.classList.add('on'); tool.classList.add('on', 'jump'); btn.classList.add('open'); labels();
     if (window.__b2perf && __b2perf.start) __b2perf.start();
+    const ld = k !== D.id || !D.doc ? load(k) : null;
+    paintPager();
     size(); layout(); void tool.offsetWidth; tool.classList.remove('jump');   // 刚露出来：直接出现在该在的地方，不从左上角飞过去
-    const k = keyNow(); if (k !== D.id || !D.doc) await load(k); render(); sync(true);
+    if (ld) await ld; render(); sync(true);
   }
   let lastClose = null;   // 诊断：上一次收起的时刻（墙上毫秒）、那一刻清空确认是不是还挂着
   function close() {
@@ -330,6 +594,7 @@
     /* 先放一张空的占位稿，等电脑那份回来（真机走局域网可能要好几百毫秒）。占位期间用户做的事（挪纸、清空、写字）回来后不许被盖掉 */
     const ph = blank(); ph.ph = true;
     D.id = id; D.doc = ph; D.hist = []; applyDocView(); paintUndo();
+    render();   // v22：换纸：画布上一张纸的样子当场擦掉（占位稿是空的），不等电脑那份回来
     const v0 = { x: V.x, y: V.y, z: V.z };
     if (NI()) sync(true);   // 原生笔迹：换题立刻告诉 App，之后写的字记到新题
     const local = stored(LKEY + id, null);
@@ -401,19 +666,23 @@
   }
   function later(ms) { clearTimeout(D.saveT); D.saveT = setTimeout(flush, ms || 1200); }
   function keepLocal(id, doc) { if (!store(LKEY + id, { doc })) return; if (!D.warned && B() && B().api) { D.warned = true; B().api.toast(U('ui.draft.local')); } }
+  const SENT = new Map();   // v17：flush 发出去还没回来的 {doc, p}，按纸的键
   function flush(leaving) {
     clearTimeout(D.saveT);
     if (NI()) { D.dirty = false; D.vdirty = false; return; }   // 原生笔迹：旧的 <题号>.json 只读，不再写（新字和取景窗由 App 存）
     if (!(D.dirty || D.vdirty) || !D.doc || !D.id) return;
     const id = D.id, doc = D.doc; doc.t = Date.now(); D.dirty = false; D.vdirty = false;
+    slNote(id, doc);   // v20：本子里这一页有没有字跟着改
     const body = JSON.stringify({ id, doc });
     if (D.server === false) { keepLocal(id, doc); return; }
     if (leaving) { store(LKEY + id, { doc }); try { fetch('draft', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: body.length < 60000 }); } catch (e) {} return; }   // 离开页面：本机先存一份，电脑上的下次打开对时间取新的
-    fetch('draft', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).then((r) => {
+    const sent = { doc: JSON.parse(body).doc };
+    sent.p = fetch('draft', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).then((r) => {
       if (r.ok) { try { localStorage.removeItem(LKEY + id); } catch (e) {} D.server = true; return; }
       if (r.status === 404) D.server = false;
       keepLocal(id, doc);
-    }).catch(() => keepLocal(id, doc));
+    }).catch(() => keepLocal(id, doc)).finally(() => { if (SENT.get(id) === sent) SENT.delete(id); });
+    SENT.set(id, sent);   // v17：还没落地的这一份（readDoc 先等它）
   }
   addEventListener('pagehide', () => flush(true));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(true); });
@@ -556,7 +825,7 @@
   new MutationObserver(() => { paintTool(); render(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
   /* ---------- 笔和手 ---------- */
-  const ABOVE = ['#fbp', '#drawer', '#sheet', '#weak', '#akPg', '#akHere'];
+  const ABOVE = ['#fbp', '#drawer', '#sheet', '#weak', '#akPg', '#akHere', '#exMark', '#exSnap', '#exSure', NI() ? '#exSol:not(.ink)' : '#exSol'];   // v19：App 里成绩单点开的看图层（.ink）上面能开草稿纸
   function above(t) {
     if (!t || !t.closest) return false;
     if (t.closest('#dtool, #draftBtn, .toast')) return true;
@@ -614,6 +883,7 @@
     const st = c.st, r = dpr(); ctx.setTransform(r, 0, 0, r, r * c.sx, r * c.sy); style(st); tail(st); ctx.globalCompositeOperation = 'source-over';
     D.doc.s.push(st); D.hist.push({ k: 'add' });
     D.dirty = true; D.lastDraw = performance.now(); if (c.pen) D.lastPen = performance.now();
+    if (!st.e) noteWrite(D.id);   // v20：这一页刚写过
     paintUndo(); later();
   }
   const up = (e) => {
@@ -780,14 +1050,16 @@
       if (performance.now() - sureAt < 300) return;   // 刚进确认态 300 毫秒内的第二下（比如连点撤销点偏了）不算
       unsure(); closePops();
       if (NI()) {   // App 里：App 清它的新笔迹（登记一步撤销）；这里清垫底的旧笔迹并写回电脑。每次清空都记一份（没有旧稿就记空的），和 App 的撤销一一对应
-        tell({ k: 'clear' });
+        tell({ k: 'clear' }); noteClear(D.id);   // v20
         D.clears.push({ id: D.id, s: doc ? doc.s : [], ph: doc && doc.ph ? doc : null });
         if (doc && doc.ph) { doc.cleared = true; doc.s = []; render(); }   // 旧稿还没回来：记下"清空过"，回来时一起清、一起写回
         else if (doc && doc.s.length) { doc.s = []; putV2(); render(); }
-      } else if (doc && doc.ph) { D.hist.push({ k: 'clear', s: doc.s, ph: doc }); doc.cleared = true; doc.s = []; render(); }
-      else if (doc && doc.s.length) { D.hist.push({ k: 'clear', s: doc.s }); doc.s = []; D.dirty = true; later(); render(); }
+      } else if (doc && doc.ph) { D.hist.push({ k: 'clear', s: doc.s, ph: doc }); doc.cleared = true; doc.s = []; render(); noteClear(D.id); }
+      else if (doc && doc.s.length) { D.hist.push({ k: 'clear', s: doc.s }); doc.s = []; D.dirty = true; later(); render(); noteClear(D.id); }
     }
     else if (a === 'finger') { ui.finger = !ui.finger; saveUI(); paintTool(); }
+    else if (a === 'pgPrev' || a === 'pgNext') { closePops(); flip(a === 'pgPrev' ? -1 : 1); }   // v20 翻页
+    else if (a === 'pgAdd') { closePops(); addPage(); }
     else if (a === 'close') close();
   }
   function undo() {
@@ -823,34 +1095,85 @@
 
   /* App 告诉的取景窗是屏幕坐标；键盘弹着时页面在屏幕上错开 visualViewport.offset，旧稿画在页面里要加回去 */
   let NAT = null;
+  /* v22：App 读完一张空纸后推一下缩放再推回，逼 PencilKit 重画瓦片（规矩见头注释 v22）。
+     RT：推出去还没收尾的那一次 {id, p0 推之前的落笔数, p1, v0 原来的取景窗, v1 推到的, seq 推时的 natSeq, st: 'wait' 等两帧 | 'out' 推出去了}，一次只有一个；
+     natSeq：App 报取景窗（at）的次数；ZW：最近一次让 App 换取景窗（zoomTo，或换纸时 state 带的）的目标和那时的 natSeq，App 还没回过话时它现在的取景窗按这个算；
+     GH：推回以后还可能晚到的"推过的取景窗"回报，晚到的不进网页的 V。推到的取景窗不进 V：工具条缩放数字不闪、什么记录里都不会存它 */
+  const nudgeOn = () => { try { return localStorage.getItem('b2inkNudge') !== '0'; } catch (e) { return true; } };
+  let rtT = 0, penSeq = 0, natSeq = 0, ZW = null, GH = null;
+  const vEq = (a, b) => !!a && !!b && Math.abs(a.z - b.z) < 1e-6 && Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5;
+  const zoomTo = (v) => { ZW = { v, seq: natSeq }; tell({ k: 'zoomTo', x: v.x, y: v.y, z: v.z }); };
+  /* App 现在的取景窗（App 的坐标，不含键盘错开）：发过话 App 还没回 → 按发的算；App 报的是推过的那个 → 按推之前的算；没报过 → 网页的 */
+  function appView() {
+    if (ZW && ZW.seq === natSeq) return ZW.v;
+    if (NAT && GH && vEq(NAT, GH.v1)) return GH.v0;
+    return NAT ? { x: NAT.x, y: NAT.y, z: NAT.z } : { x: V.x, y: V.y, z: V.z };
+  }
+  function retile(id) {
+    if (RT) return;   // 上一次推出去还没收尾：不叠着推（它到点自己推回；换纸 / 收纸前先推回，见 rtEnd）
+    const r = RT = { id, p0: penSeq, st: 'wait', ph: 0 };
+    const go = () => {
+      if (RT !== r) return;
+      if (D.open && NV.id === id && D.doc && D.doc.ph && ++r.ph <= 20) { rtT = setTimeout(go, 50); return; }   // 电脑那份还没回来：等它（最多 1 秒），回来了才知道网页这层有没有旧稿
+      /* 这两帧里：纸收了 / 换了、笔落下了、App 又报这张纸有笔迹（收纸开纸挨得太近时第 need 次报的还是读盘前的空画布）、网页这层有旧稿（v2 笔画）：不推 */
+      if (!D.open || NV.id !== id || penSeq !== r.p0 || okB(NV.bounds) || (D.doc && !D.doc.ph && D.doc.s.length)) { RT = null; return; }
+      const W = innerWidth, H = innerHeight, v0 = appView();
+      const cx = (W / 2 - v0.x) / v0.z, cy = (H / 2 - v0.y) / v0.z, z1 = clampZ(v0.z * (v0.z * 1.05 <= ZMAX ? 1.05 : 1 / 1.05));
+      Object.assign(r, { v0, v1: { x: W / 2 - cx * z1, y: H / 2 - cy * z1, z: z1 }, st: 'out', p1: penSeq });
+      zoomTo(r.v1); r.seq = natSeq;
+      rtT = setTimeout(() => rtBack(r), 150);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(go));
+  }
+  /* 到点推回；这段时间里笔落下过：等笔停 800ms 再推回（不在写字中途动纸） */
+  function rtBack(r) {
+    if (RT !== r) return;
+    if (penSeq !== r.p1) { r.p1 = penSeq; rtT = setTimeout(() => rtBack(r), 800); return; }
+    rtEnd(r);
+  }
+  /* 收尾（到点、换纸 / 收纸之前）：推出去了就推回原来的取景窗。只有一种不推回：推出去以后 App 报来的取景窗既不是推到的也不是原来的 = 他自己挪过纸，挪到哪就是哪 */
+  function rtEnd(r) {
+    if (!r || RT !== r) return; RT = null; clearTimeout(rtT);
+    if (r.st !== 'out') return;
+    GH = { v0: r.v0, v1: r.v1 };
+    const moved = natSeq !== r.seq && !!NAT && !vEq(NAT, r.v1) && !vEq(NAT, r.v0);
+    if (!moved) zoomTo(r.v0);
+  }
   function natView() {
-    if (!NAT) return; const o = vvOff();
+    if (!NAT) return;
+    if ((RT && RT.st === 'out' && vEq(NAT, RT.v1)) || (GH && vEq(NAT, GH.v1))) return;   // 推到的那个取景窗（含推回以后晚到的回报）：网页的 V 不跟
+    const o = vvOff();
     V.x = NAT.x + o[0]; V.y = NAT.y + o[1]; V.z = NAT.z; paintZoom(); if (D.open) want();
   }
   if (window.visualViewport) { visualViewport.addEventListener('resize', natView); visualViewport.addEventListener('scroll', natView); }
 
   /* ---------- 导出成一张图（问答面板的“带上草稿纸”）：规矩见文件头 v13 ---------- */
-  const SNAP_MAX = 2000, SNAP_PAD = 40, SNAP_BIG = 3000, SNAP_UP = 3, SNAP_WAIT = 20000;
+  const SNAP_MAX0 = 2000, SNAP_PAD = 40, SNAP_BIG = 3000, SNAP_UP = 3, SNAP_WAIT = 20000;
   const canSnap = () => !(window.B2Native && window.B2Native.ink) || !!(NI() && window.B2Native.snap);
   const snapWait = new Map(); let snapReq = Math.floor(Math.random() * 1e6) * 1000;   // 随机起数：重载前后的 req 基本不会撞
   /* 只读地取一道题的 v2 草稿（和 load 一样两边取新的那份，但不动 D、不存盘） */
   async function readDoc(id) {
+    const s0 = SENT.get(id);
+    if (s0) await Promise.race([s0.p, new Promise((r) => setTimeout(r, 3000))]);   // v17：刚换走的那份 POST 还没到电脑：先等它（最多 3 秒）
     const local = stored(LKEY + id, null); let srv = null;
     if (D.server !== false) {
       try { const r = await fetch('draft?id=' + encodeURIComponent(id) + '&t=' + Date.now()); if (r.ok) srv = (await r.json()).doc || null; } catch (e) {}
     }
-    const pick = local && local.doc && (!srv || (local.doc.t || 0) > (srv.t || 0)) ? local.doc : srv;
+    let pick = local && local.doc && (!srv || (local.doc.t || 0) > (srv.t || 0)) ? local.doc : srv;
+    if (s0 && s0.doc && (!pick || (s0.doc.t || 0) > (pick.t || 0))) pick = s0.doc;   // 等不到（3 秒）：用发出去的那份
     return fix(pick ? JSON.parse(JSON.stringify(pick)) : null)[0];
   }
   const boxOf = (bs) => bs.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])], [Infinity, Infinity, -Infinity, -Infinity]);
   const pad = (b, k) => [b[0] - k, b[1] - k, b[2] + k, b[3] + k];
-  async function snapV2(id) {
+  async function snapV2(id, max) {
+    const SNAP_MAX = max || SNAP_MAX0;
     const doc = D.id === id && D.doc && !D.doc.ph ? D.doc : await readDoc(id);
     const ss = doc.s.slice(); if (D.id === id && D.cur && D.cur.st && D.cur.st.p.length && !ss.includes(D.cur.st)) ss.push(D.cur.st);
     const ink = ss.filter((x) => !x.e);
     if (!ink.length) return { ok: false, why: 'empty' };
-    let r = pad(boxOf(ink.map(bbox)), SNAP_PAD);
+    let r = pad(boxOf(ink.map(bbox)), SNAP_PAD), part = false;
     if (Math.max(r[2] - r[0], r[3] - r[1]) > SNAP_BIG) {
+      part = true;   // v17：只取了一部分（exam.js 交整张、提示他）
       /* 太大：取现在看到的那块（收着时用这道题存的取景窗）和笔迹相交的地方 */
       const W = innerWidth, H = innerHeight;
       let v = { x: 0, y: 0, z: 1 };
@@ -870,12 +1193,12 @@
     const o = out.getContext('2d'); o.fillStyle = '#fff'; o.fillRect(0, 0, w, h); o.drawImage(layer, 0, 0);
     const data = out.toDataURL('image/jpeg', 0.85); layer.width = layer.height = out.width = out.height = 0;
     if (!/^data:image\/jpeg;base64,/.test(data)) return { ok: false, why: 'error' };
-    return { ok: true, data, w, h };
+    return { ok: true, data, w, h, box: r.map((v) => Math.round(v * 100) / 100), part };
   }
-  function snap() {
-    const id = keyNow();
+  function snap(key, o) {
+    const id = typeof key === 'string' && key ? key : keyNow(), mx = o && +o.max > 0 ? Math.max(200, Math.min(2500, Math.round(+o.max))) : SNAP_MAX0;
     if (!canSnap()) return Promise.resolve({ ok: false, why: 'error' });
-    if (!NI()) return snapV2(id).catch(() => ({ ok: false, why: 'error' }));
+    if (!NI()) return snapV2(id, mx).catch(() => ({ ok: false, why: 'error' }));
     return new Promise((res) => {
       const req = ++snapReq;
       const t = setTimeout(() => { if (snapWait.delete(req)) res({ ok: false, why: 'error' }); }, SNAP_WAIT);
@@ -883,10 +1206,10 @@
         clearTimeout(t);
         if (o && o.ok && typeof o.data === 'string') { res({ ok: true, data: o.data, w: +o.w || 0, h: +o.h || 0 }); return; }
         /* 原生这边没有新笔迹：这道题要是有旧的 v2 网页笔迹（屏幕上垫底看得见），把它们画出来附上；也没有才算空 */
-        if (o && o.why === 'empty') { snapV2(id).then(res, () => res({ ok: false, why: 'error' })); return; }
+        if (o && o.why === 'empty') { snapV2(id, mx).then(res, () => res({ ok: false, why: 'error' })); return; }
         res({ ok: false, why: 'error' });
       } });
-      tell({ k: 'snap', id, req, max: SNAP_MAX });
+      tell({ k: 'snap', id, req, max: mx });
     });
   }
 
@@ -897,13 +1220,62 @@
   });
   window.B2PencilDoubleTap = () => window.dispatchEvent(new CustomEvent('b2-pencil-doubletap'));
 
+  /* 这份纸有没有笔迹（考试模式交卷时数“没作答”用，只是估计）：不知道 → null。
+     App 里看它报的新笔迹范围（v18：不是当前打开的那份读 NB），浏览器里看 v2 笔迹（只有当前载入的那份知道） */
+  function hasInk(key) {
+    const id = typeof key === 'string' && key ? key : keyNow(), nb = natB(id);
+    if (nb && nb.b) return true;
+    if (!here(id)) return nb ? false : null;   // App 存过这份、范围是空的 → 没字
+    return D.doc.s.some((x) => !x.e) || !!(D.cur && D.cur.st && !D.cur.st.e && D.cur.st.p.length);
+  }
+  /* snap(key) 会取纸面上哪一块（v16，考试模式圈选换算用）：只在这份纸是当前载入的、取的是全部笔迹包围盒那一档时知道，否则 null */
+  function snapBox(key) {
+    const id = typeof key === 'string' && key ? key : keyNow(), nb = natB(id);
+    let b = nb && nb.b;   // App 有新笔迹：导出只取新笔迹（同 snap）；v18 不是当前打开的那份读 NB
+    if (!b) {
+      if (!here(id)) return null;
+      const ss = D.doc.s.slice(); if (D.cur && D.cur.st && D.cur.st.p.length && !ss.includes(D.cur.st)) ss.push(D.cur.st);
+      const ink = ss.filter((x) => !x.e); if (!ink.length) return null;
+      b = boxOf(ink.map(bbox));
+    }
+    const r = pad(b, SNAP_PAD);
+    return Math.max(r[2] - r[0], r[3] - r[1]) > SNAP_BIG ? null : r;
+  }
+  /* v17：这份纸导出会不会太长（只取看得见的那块）：'fit' / 'big'；不知道、没有笔迹 → null（v18：App 里不是当前打开的那份读 NB） */
+  function snapFit(key) {
+    const id = typeof key === 'string' && key ? key : keyNow(), nb = natB(id);
+    if (snapBox(id)) return 'fit';
+    if (nb && nb.b) return 'big';
+    if (!here(id)) return null;
+    const ss = D.doc.s.filter((x) => !x.e);
+    return ss.length || (D.cur && D.cur.st && D.cur.st.p.length) ? 'big' : null;
+  }
+
   window.Kit = window.Kit || {};
-  Kit.draft = { D, ui, V, open, close, flush, render, fix, homeView, setView, snap, canSnap, get doc() { return D.doc; }, get gesture() { return G; },
+  Kit.draft = { D, ui, V, open, close, flush, render, fix, homeView, setView, snap, canSnap, hasInk, snapBox, snapFit, keyNow, get doc() { return D.doc; }, get gesture() { return G; },
+    /* v20 翻页：pgOf(键) 拆键；pages(键, {all}) 这一来源（all：整本）的页 [{k, run, q, n, ink, w}]（同步，本机 + 上次从电脑取的）；
+       pagesAsync 先去电脑上取一次（最多等 2.5 秒）；book() 当前这本；go(键) / flip(±1) / addPage() 翻页、加页；fetchPages 测试用 */
+    pgOf, pgKey, pages: pagesOf, pagesAsync, book: () => { const bk = curBook(); return bk && { t: bk.t, q: bk.q, own: bk.own, cur: bk.cur, list: bk.list.map((x) => ({ k: x.k, ink: x.ink, w: x.w })), touched: bk.touched }; },
+    go: goPage, flip, addPage, fetchPages, PG,
+    nb: (key) => natB(typeof key === 'string' && key ? key : keyNow()),   // v18 诊断 / 测试：App 里这份纸存下的范围
     /* 诊断：工具条上有没有"按着没松"的残留（测试在触摸被取消之后看） */
     dbg: () => ({ down: !!downEl, touchPending: !!touchPending, lastClose }),
     /* App 调：at 是 App 画布现在的取景窗 {x, y, z}（屏幕 = 纸面 × z + (x, y)），旧 v2 笔迹跟着它画 */
     native: NI() ? {
-      update(o) { NV.undo = !!(o && o.undo); NV.bounds = o && Array.isArray(o.bounds) ? o.bounds : null; paintUndo(); },
+      update(o) {
+        const can = !!(o && o.undo === true), b = o && Array.isArray(o.bounds) ? o.bounds : null;
+        /* v20.1：写没写只认 undo === true。App 换纸 load() 开头（InkLayer.swift:671–672）、读完盘（689–690）、从电脑拉回整张（700–701）、收纸（closeUI）
+           报之前都先 removeAllActions，undo 一定是 false；写字、擦字以后 PencilKit 登记了撤销，报 true（1038–1062 → tellUndo 468–477）。
+           回报不带 id，网页只能数次数；连翻两页、App 卡一下时次数会错位，以前会把"只看过"的页记成刚写过（独立审查必须改 1）。
+           换纸以后、App 还没报过 undo = false（还没处理到这次换纸）之前来的 undo = true：是上一张纸刚交到画布的那一笔（抬笔后马上翻页 / 收纸，
+           App 把换纸排在这一笔后面，最多等 300ms，250–255 / 215–230），记在上一张上，不算这一张的次数 */
+        if (NV.n === 0 && NV.prev && can) { keepNB(NV.prev, b); if (okB(b)) noteWrite(NV.prev); return; }   // 复核：prev 可能就是 id（› 再 ‹ 翻回来了），一样记在 prev 上
+        NV.undo = can; NV.bounds = b; NV.n++;
+        if (NV.n === NV.need && NV.id && D.open && !okB(b) && nudgeOn()) retile(NV.id);   // v22：App 读完这张纸、是空纸：推一下缩放逼 PencilKit 重画瓦片
+        if (nvOK()) keepNB(NV.id, NV.bounds);   // v18：App 读完这份纸以后报的才存（之前那几次是上一张纸的 / 空画布的）
+        if (nvOK() && NV.n > NV.need && can && okB(NV.bounds)) noteWrite(NV.id);   // v20：读完盘以后又写了一笔（v20.1：只认 undo = true）= 这页刚写过
+        paintUndo();
+      },
       /* App 撤销了一次清空：放回那一次清掉的旧稿（最后一次清空对应最后一次撤销） */
       unclear() {
         const c = D.clears.pop(); if (!c || c.id !== D.id || !D.doc || !c.s.length) return;
@@ -911,13 +1283,13 @@
       },
       at(v) {
         if (!v || !isFinite(+v.x) || !isFinite(+v.y) || !(+v.z > 0)) return;
-        NAT = { x: +v.x, y: +v.y, z: +v.z }; natView();
+        NAT = { x: +v.x, y: +v.y, z: +v.z }; natSeq++; if (GH && !vEq(NAT, GH.v1)) GH = null; natView();
       },
       /* App：连上电脑了 / 回到前台了，补传待传的旧稿 */
       retryPending,
       /* App：画布上笔落下了（掌根先压在工具条上、笔后落下）：工具条上还没抬起的那一下作废 */
-      penDown() { downEl = null; },
+      penDown() { downEl = null; penSeq++; },
       /* App 交回导出的图：{req, ok, data, w, h} 或 {req, ok: false, why} */
-      snap(o) { const w = o && snapWait.get(o.req); if (w && o.id === w.id) { snapWait.delete(o.req); w.f(o); } },   // req 和 id 都对上才认
+      snap(o) { const w = o && snapWait.get(o.req); if (w && (o.id == null || o.id === w.id)) { snapWait.delete(o.req); w.f(o); } },   // 带 id 的 req 和 id 都对上才认；v18：不带 id（36f31b9 的 1.9 包）只按 req 认（req 随机起数）
     } : null };
 })();

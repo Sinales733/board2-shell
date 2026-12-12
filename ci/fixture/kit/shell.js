@@ -12,12 +12,35 @@
    薄弱点：抽屉右上角的小图，按王道小节统计错了几道、不会几道、没懂几步（数学按讲次），点一行展开，点题跳过去。
    补练（kit/mock.js）：做错 / 不会的题讲完后左栏底下的入口、薄弱点每行最右一格、抽屉右上角的哑铃，三处进同小节的模拟题。
    读题（kit/read.js）：开讲前，有 read.json 的题左栏多一个“读题”入口；题干一句一句亮、右边原卷图框出那一块，看完或点 × 回到开讲前，不记任何东西。
-   新讲法（kit/xin.js，q.json 写 xin 的题）：开讲前问“我先做 / 直接讲”；左栏换成往下长的讲稿（#xdoc），没有底部那一行结论，也没有读题入口。 */
+   新讲法（kit/xin.js，q.json 写 xin 的题）：开讲前问“我先做 / 直接讲”；左栏换成往下长的讲稿（#xdoc），没有底部那一行结论，也没有读题入口。
+   考试模式（kit/exam.js，2026-12-07）：抽屉里卷子那一层多一行入口条（Kit.exam.bar）；做题屏叠在讲解上面（S.exam，.app.exam），键盘翻步、新题推送这时不理 / 先记着；
+     从成绩单点进讲解是 open(id, {review})：不出开讲前那一屏、直接开讲，右上角 ‹ 和讲到最后再往下走都回成绩单，b2mod 不记；演示（review.demo）连作答记录、看过的知识块也不记。
+   v43（2026-12-07，考试模式阶段 B 同批修审查意见）：数学题型取不到（题库 index 和 q.json 都没取到，比如断网）时不再猜成填空题记进 NV.kinds，
+     bankYear / qInfo 取失败不缓存（下次再取）；考试模式开考前题型不全就不开（kit/exam.js）。S.api 多导出 showEmpty（成绩单从空讲解页进来、关掉时回空状态）。
+   v44（2026-12-07，考试模式阶段 C：题目包）：2024–2026 的 408、数学一只有题库没有讲解页（kit/exam.js 读 GET /exam/bank 和题库 index.json，题号放 S.bankIds）。
+     pool() 并上 S.bankIds，抽屉里出这几年；tryOpen 遇到这些题号不开讲解，交给 Kit.exam.view（原题图，做过的加官方解析图）；
+     薄弱点按题库的 unit / topic 归节（Kit.exam.bankQ）；qTag 的数学年份去掉 m（题目包的数学题不在 index.json 里）。
+   v45（2026-12-12，考试模式回看换题）：从成绩单进来的讲解（S.review），讲到最后一步再往下走调 Kit.exam.nextQ（下一道没做对的题，没有了回成绩单）；只改这一处。
+   v46（2026-12-12，平时讲解的"下一题"钮）：不在回看时底栏右端也有一个带字钮 #lqNext「下一题 · 题号」（样式 .qbtn，exam.css v8），点了 = nextQ()（讲到最后再按 ▶ 去的那一题，规则照旧）。
+     #app.lqon 时出（paintLq：有讲解、不在开讲前 / 读题 / 重讲 / 回看、题单里有下一道；没选项的题讲完没报对错时只在讲完那一刻出，点了照旧是"报对错"的提醒）；
+     补练、考试、成绩单、没题时 CSS 再挡一层。进度条可拖的部分不到 300 去掉题号（.lqtight），还不到挪到下面一行（.lqwrap），同回看。换题后 350ms 内再点不算。
+     下一道是哪题：nextTo()，hasNext 也改用它（结果不变）。 */
 (function () {
   'use strict';
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const getJSON = (u) => fetch(u + (u.includes('?') ? '&' : '?') + 't=' + Date.now()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(u + ' ' + r.status))));
+  /* 取文件：网络层失败（fetch 抛 TypeError，连不上、连接被拒）隔一小会儿再试，最多再试 2 次；服务器回了状态码（404 等）不重试。
+     2026-12-07 一次连接被拒让 m2022-1 被当成缺题记进 data/missing.json、题单里变灰点不动 */
+  const RETRY = [300, 800];
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function fetchRetry(mk, opt) {
+    for (let i = 0; ; i++) {
+      try { return await fetch(mk(), opt); }
+      catch (e) { if (!(e instanceof TypeError) || i >= RETRY.length) throw e; await sleep(RETRY[i]); }
+    }
+  }
+  const getJSON = (u) => fetchRetry(() => u + (u.includes('?') ? '&' : '?') + 't=' + Date.now())
+    .then((r) => { if (r.ok) return r.json(); const e = new Error(u + ' ' + r.status); e.status = r.status; throw e; });   // e.status：服务器回的状态码，open() 靠它分清“真没有这道题”（404）
   const post = (u, body) => { try { fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {}); } catch (e) {} };
   const sup = (s) => esc(s).replace(/(\d)\^(\d+)/g, '$1<sup>$2</sup>');   // 原卷的上标（题库写成 2^8B）：数字^数字 的指数排成上标，别的字不动
   const look = Kit.look;   // o 可以是几层（题目的字 → 知识块的字 → 外壳的字），前面的先查
@@ -44,26 +67,45 @@
   const rec = (id) => { const r = S.ans[id]; return r && r.date === today() ? r : null; };   // 只认今天点的
   const done = (id) => { const r = rec(id); return !!r && !!r.fin; };                        // 点了答案、也讲到了最后
   const pend = () => { const r = rec(S.id); return !!r && r.choice == null && !r.skip && r.correct == null; };   // 没选项的题：讲完还没自己报对错
+  const demoRv = () => !!(S.review && S.review.demo);   // 考试模式演示（?exam=demo）的成绩单点进来的讲解：什么都不记
   function record(id, patch) {
-    if (S.quiet || S.redo || S.read) return;
+    if (S.quiet || S.redo || S.read || demoRv()) return;
     const r = S.ans[id] = Object.assign({}, rec(id), patch, { date: today() });
     store('b2answers', S.ans); post('/answer', Object.assign({ id }, r));
   }
   function seenUnit() {
-    const u = S.q && S.q.unit; if (!u || S.known[u] || S.quiet || S.redo || S.read) return;
+    const u = S.q && S.q.unit; if (!u || S.known[u] || S.quiet || S.redo || S.read || demoRv()) return;
     S.known[u] = Date.now(); store('b2seen', S.known); post('/seen', { unit: u });
   }
   /* 新讲法的知识 unit 讲过了：和知识块一样记进 seen（本机 b2seen、电脑 data/seen.json），另在本机记下是哪道题讲的（b2xinq），同一道题重开不折叠 */
   function seenX(u) {
-    if (S.known[u] || S.quiet || S.redo || S.read) return;
+    if (S.known[u] || S.quiet || S.redo || S.read || demoRv()) return;
     S.known[u] = Date.now(); S.xinQ[u] = S.id; store('b2seen', S.known); store('b2xinq', S.xinQ); post('/seen', { unit: u });
   }
   function miss(id) { if (S.missing.has(id) || !L().includes(id)) return; S.missing.add(id); if (!S.quiet) post('/missing', { id, date: today() }); }   // 只记题单里的
-  /* 题单里还有没有下一道（已知做不出来的不算） */
-  function hasNext() {
-    const list = L(); if (!list.length) return false;
+  /* nextQ 会先试的那一道（已知做不出来的不算；它要是也打不开，nextQ 再往后试）；没有 → null */
+  function nextTo() {
+    const list = L(); if (!list.length) return null;
     const k = list.indexOf(S.id);
-    return (k >= 0 ? list.slice(k + 1) : list.filter((id) => !done(id))).some((id) => id !== S.id && !S.missing.has(id));
+    return (k >= 0 ? list.slice(k + 1) : list.filter((id) => !done(id))).find((id) => id !== S.id && !S.missing.has(id)) || null;
+  }
+  /* 题单里还有没有下一道 */
+  function hasNext() { return !!nextTo(); }
+  /* v46 平时讲解底栏右端的"下一题 · 题号"（#lqNext）：什么时候出、钮上的字、进度条窄时收字 / 换行。回看（S.review）里是 kit/exam.js 的 #rvNext */
+  function paintLq() {
+    const app = $('#app'), b = $('#lqNext');
+    const to = S.P && S.id && !S.gate && !S.read && !S.redo && !S.review && !(pend() && !S.end) ? nextTo() : null;
+    app.classList.toggle('lqon', !!to);
+    if (!to) { app.classList.remove('lqtight', 'lqwrap'); b.dataset.to = ''; return; }
+    const h = `<b>${esc(U('ui.exam.next'))}</b><span>· ${esc(labelOf(to))}</span>`;
+    if (b.dataset.to !== to || b.innerHTML !== h) { b.innerHTML = h; b.dataset.to = to; }
+    fitLq();
+  }
+  function fitLq() {
+    const app = $('#app'); app.classList.remove('lqtight', 'lqwrap');
+    if (!app.classList.contains('lqon') || getComputedStyle($('#lqNext')).display === 'none') return;
+    const tr = $('#track');
+    if (tr.clientWidth < 300) { app.classList.add('lqtight'); if (tr.clientWidth < 300) app.classList.replace('lqtight', 'lqwrap'); }
   }
 
   function applyUI() {
@@ -86,10 +128,17 @@
   /* ---------- 装一页讲解 ----------
      一页 = 题目 questions/<id>/q.json + 它用的知识块 units/<unit>/（unit.js 和 text.json），用 kit/sections.js 拼起来。
      题目或知识块取不到就抛错，原来那一页不动。 */
-  const loadScript = (src) => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error(src)); document.head.appendChild(s); });
+  /* script 标签分不出 404 和断网，onerror 一律按网络失败再试（间隔同 RETRY），失败的那个标签拿掉 */
+  const loadScript1 = (src) => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { s.remove(); rej(new Error(src)); }; document.head.appendChild(s); });
+  async function loadScript(src) {
+    for (let i = 0; ; i++) {
+      try { return await loadScript1(src); }
+      catch (e) { if (i >= RETRY.length) throw e; await sleep(RETRY[i]); }
+    }
+  }
   async function open(id, o) {
     o = o || {};
-    const qb = 'questions/' + id + '/', q = await getJSON(qb + 'q.json');
+    const qb = 'questions/' + id + '/', q = await getJSON(qb + 'q.json').catch((e) => { if (e && e.status === 404) e.missing = true; throw e; });   // 只有 q.json 404 才算缺题（tryOpen 看 e.missing）
     const math = q.type === 'math';   // 数学题：没有知识块，整页由 kit/math.js 的 Kit.math.lesson 拼；书的按钮打开详解截图
     const big = q.type === 'big';     // 综合题：知识块照旧，小问的解答在 questions/<id>/big.js，整页由 kit/big.js 的 Kit.big.lesson 拼
     const ub = math ? qb : 'units/' + q.unit + '/', utext = math ? {} : await getJSON(ub + 'text.json');
@@ -116,12 +165,14 @@
     const text = [rd ? rd.text : rr ? rr.text : xin ? xin.text : {}, q.text || {}, partSec, utext, S.ui];
     S.mod = modOf(id); paintMods();
     S.id = id; S.def = def; S.text = text; S.judged = {}; S.q = q; S.prevI = -1; S.end = false; S.redo = o.redo || null; S.read = !!rr; S.canRead = false; S.xin = xin; S.xdoc = null;
+    S.review = !rd && !rr && o.review ? o.review : null;   // 从考试模式的成绩单点进来（kit/exam.js）；别的打开一律清掉
+    $('#app').classList.toggle('review', !!S.review);
     $('#app').classList.remove('none');
     $('#app').classList.toggle('redo', !!S.redo);   // 放重讲时：旗子藏起来，右上角多一个 × 回到原讲解
     $('#app').classList.toggle('big', big);
     $('#app').classList.remove('stemopen'); $('#app').classList.toggle('xin', !!xin);   // 新讲法：左栏换成讲稿（#xdoc），底部那一行结论不要
     $('#app').classList.toggle('reading', S.read);   // 读题时：旗子藏起来，右上角 × 回到开讲前
-    $('#btnRedoX').setAttribute('aria-label', U(S.read ? 'ui.read.back' : 'ui.fb.back'));
+    $('#btnRedoX').setAttribute('aria-label', U(S.read ? 'ui.read.back' : S.review ? 'ui.exam.backCard' : 'ui.fb.back'));
     /* 读题：题干里每步要亮的那几句先插上记号（Kit.read.mark），照常排好以后换成 span（Kit.read.spans） */
     const rStem = rr && !math && !big ? Kit.read.mark(look(text, 'q.stem'), rr.man.steps, false) : null;
     if (rr && big) Kit.read.ranges(String(look(text, 'q.stem') || ''), rr.man.steps);   // 综合题左栏是原卷图，只查 stem 找不找得到
@@ -147,9 +198,9 @@
       return `<div class="seg" data-sec="${sid}" data-first="${ids[0]}" style="--n:${ids.length}"><button class="nm">${esc(T('sec.' + sid))}</button><div class="cs">${ids.map(() => '<i></i>').join('')}</div></div>`;
     }).join('');
     S.cells = [...document.querySelectorAll('#segs .cs i')]; S.curCell = -1; S.barCur = -1; fitBar();
-    const r = rec(id);
+    const r = rec(id) || (S.review && S.review.rec) || null;   // 考试模式演示的成绩单点进来：作答记录里没有，用成绩单带来的那条（他选的那项）
     S.me = r ? r.choice : null;
-    S.gate = o.at == null && !r && !S.redo && !S.read ? (opts.length ? 'pick' : xin ? 'xin' : 'open') : null;   // 新讲法的题先问“我先做 / 直接讲”
+    S.gate = o.at == null && !r && !S.redo && !S.read && !S.review ? (opts.length ? 'pick' : xin ? 'xin' : 'open') : null;   // 从成绩单进来：不出开讲前那一屏   // 新讲法的题先问“我先做 / 直接讲”
     if (S.gate && !S.quiet && !xin) Kit.read.can(id).then((ok) => { if (S.id === id && S.def === def && S.gate) { S.canRead = ok; paintRead(); } });   // 有读题内容才出入口
     gatePic(qb, q, big && !xin);
     paintTag();
@@ -157,6 +208,7 @@
     if (Kit.phone) Kit.phone.attach(P, $('#stage'));   // 手机竖屏：每一步镜头推近到正在讲的地方（kit/phone.js；平板上什么都不做）
     onStep(-1, null); onTime(0);
     if (S.redo) P.go(0); else if (o.at != null) P.go(o.at, { instant: true }); else if (S.read) P.go(0); else if (!S.gate) start();
+    S.lqAt = performance.now();   // 换题后 350ms 内点"下一题"不算（v46）
     if (o.fresh) toast(U('ui.fresh'));
     if (Kit.ask) Kit.ask.onOpen(id);   // 问答：取这道题的历史对话、讲稿上问过的那几段加小标记
   }
@@ -216,7 +268,12 @@
     const raw = () => { if (tok !== S.gpTok) return; el.classList.add('dim'); img.onload = ok; img.onerror = () => {}; img.src = qb + q.scan; };
     img.onload = ok; img.onerror = raw; img.src = qb + 'q_dark.png';
   }
-  async function tryOpen(id, o) { try { await open(id, o); return true; } catch (e) { miss(id); return false; } }
+  /* 打不开返回 false。只有 q.json 404（e.missing）才记缺题、变灰；网络失败、知识块脚本取不到、代码出错都不记，这一格照样能点，再点再试 */
+  async function tryOpen(id, o) {
+    if (Kit.exam && Kit.exam.isBank && Kit.exam.isBank(id)) return Kit.exam.view(id);   // 题目包的题（v44）：没有讲解页，看原题图 / 官方解析图
+    try { await open(id, o); return true; }
+    catch (e) { console.warn('[board2] 打不开', id, e && e.message ? e.message : e); if (e && e.missing) miss(id); return false; }
+  }
 
   /* 点完答案以后从哪开讲：这块知识看完过，就从第一个“逐项判断”开始（前面的格子算走过，随时能拖回去） */
   function start() {
@@ -249,6 +306,7 @@
     if (going) return;
     if (S.read) { leaveRead(); return; }   // 读题看完再往下走：回到开讲前
     if (S.redo) { leaveRedo(); return; }   // 重讲放完再往下走：回到原讲解那一步
+    if (S.review) { if (Kit.exam) (Kit.exam.nextQ || Kit.exam.back)(); return; }   // 从成绩单进来的：讲完再往下走 = 下一道没做对的题，没有了回成绩单（v45，kit/exam.js v11）
     if (pend()) { const b = $('#gbtns'); b.classList.remove('nudge'); void b.offsetWidth; b.classList.add('nudge'); return; }
     const list = L(); if (!list.length) return;
     const k = list.indexOf(S.id), cand = k >= 0 ? list.slice(k + 1) : list.filter((id) => !done(id));
@@ -256,7 +314,14 @@
     try { for (const id of cand) { if (id === S.id || S.missing.has(id)) continue; if (await tryOpen(id)) return; } }
     finally { going = false; }
     $('#btnNext').disabled = !hasNext();   // 后面的都做不出来：▶ 变灰
+    paintLq();
   }
+  /* v46：平时讲解的"下一题"钮 = 讲到最后再按 ▶ 去的那一题（nextQ 原样）；连点两下只走一道 */
+  $('#lqNext').addEventListener('click', () => {
+    if (going || performance.now() - (S.lqAt || -1e9) < 350) return;
+    S.lqAt = performance.now(); nextQ();
+  });
+  new ResizeObserver(() => fitLq()).observe($('.bar'));
   /* 往下走一步；已经在最后一步、画面也停了，就进下一道 */
   function advance() {
     const P = S.P; if (!P || S.gate) return;
@@ -280,7 +345,7 @@
     S.barCur = cur; paintNames();
     if (S.uLast >= 0 && S.prevI === S.uLast && i === S.uLast + 1) seenUnit();   // 从知识块的最后一步接着往下走了，也算看完
     S.prevI = i; S.end = false;
-    $('#btnPrev').disabled = !!S.gate || i <= 0; $('#btnNext').disabled = !!S.gate || (i >= P.N - 1 && !P.busy && !hasNext() && !S.redo && !S.read);
+    $('#btnPrev').disabled = !!S.gate || i <= 0; $('#btnNext').disabled = !!S.gate || (i >= P.N - 1 && !P.busy && !hasNext() && !S.redo && !S.read && !S.review);
     if (S.read) Kit.read.paint($('#stem'), $('#opts'), s);   // 读题：左栏这一步的那几句亮起来
     $('#tip').textContent = s ? T('steps.' + s.id + '.h') : '';
     paintOpts(); paintFlags(); paintGate(); remember(i); fitRail();
@@ -293,7 +358,7 @@
     if (S.xdoc && s && s.x && s.x.unit) { const B = S.xdoc.block(i); if (B && i === B.b) seenX(B.u); }   // 新讲法：一个 unit 的最后一段演完，记成讲过
     S.end = i >= S.P.N - 1;
     if (S.end) { const r = rec(S.id); if (r && !r.fin && !pend()) { record(S.id, { fin: true }); } }
-    $('#btnNext').disabled = S.end && !hasNext() && !S.redo && !S.read;
+    $('#btnNext').disabled = S.end && !hasNext() && !S.redo && !S.read && !S.review;
     paintOpts(); paintGate(); fitRail();
   }
   function paintOpts() {
@@ -309,7 +374,7 @@
   function paintGate() {
     const app = $('#app'), msg = $('#gateMsg'), gb = $('#gbtns');
     if (Kit.mock) Kit.mock.paintEnd();   // 讲完一道做错 / 不会的题：左栏底下的补练入口（kit/mock.js）
-    paintRead();
+    paintRead(); paintLq();
     app.classList.toggle('gating', !!S.gate);
     msg.textContent = S.gate === 'pick' ? U('ui.gate.ask') : S.gate === 'open' ? U('ui.gate.askOpen') : S.gate === 'xin' ? U('ui.xin.ask') : '';
     $('#gatepic .gp-msg').textContent = S.gate === 'pick' ? U('ui.gate.ask') : S.gate === 'xin' ? U('ui.xin.ask') : S.gate === 'open' && S.xin ? U('ui.gate.askOpen') : '';
@@ -348,15 +413,15 @@
   addEventListener('resize', fitRail);
   /* 记下这个模块停在哪道题哪一步（开讲前记 -1），以及上次用的是哪个模块；自动截图时不记 */
   function remember(i) {
-    if (S.quiet || !S.id || S.redo || S.read) return;
+    if (S.quiet || !S.id || S.redo || S.read || S.review) return;   // 从成绩单进来的讲解不记，免得今日题单的位置被带跑
     S.mem.last = S.mod; S.mem[S.mod] = { id: S.id, at: S.gate ? -1 : i, date: today() };
     store('b2mod', S.mem);
   }
   /* 这个模块今天没有题（或一道都打不开）：沿用外壳的“没有题”空状态，开关留着 */
   function showEmpty(m) {
     S.mod = m; if (S.P) { S.P.destroy(); S.P = null; }
-    S.id = null; S.def = null; S.q = null; S.gate = null; S.redo = null; S.read = false; S.canRead = false; S.gpTok = (S.gpTok || 0) + 1;
-    const app = $('#app'); app.classList.add('none'); app.classList.remove('gating', 'pic', 'big', 'redo', 'reading', 'xin', 'stemopen'); S.xin = null; S.xdoc = null; paintRead();
+    S.id = null; S.def = null; S.q = null; S.gate = null; S.redo = null; S.read = false; S.canRead = false; S.review = null; S.gpTok = (S.gpTok || 0) + 1;
+    const app = $('#app'); app.classList.add('none'); app.classList.remove('gating', 'pic', 'big', 'redo', 'reading', 'xin', 'stemopen', 'review', 'lqon', 'lqtight', 'lqwrap'); S.xin = null; S.xdoc = null; paintRead();
     if (!S.quiet) { S.mem.last = m; store('b2mod', S.mem); }
     paintMods();
   }
@@ -519,7 +584,7 @@
   $('#btnNext').onclick = advance;
   $('#btnPrev').onclick = back;
   document.addEventListener('keydown', (e) => {
-    if (!S.P || S.gate || S.mock || overlay() || (e.target.closest && e.target.closest('textarea, input, [contenteditable]'))) return;   // 在反馈框里打字时、在补练里时、浮层开着时不翻步
+    if (!S.P || S.gate || S.mock || S.exam || overlay() || (e.target.closest && e.target.closest('textarea, input, [contenteditable]'))) return;   // 在反馈框里打字时、在补练 / 考试里时、浮层开着时不翻步
     if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); advance(); }
     else if (e.key === 'ArrowLeft' || e.key === 'PageUp') back();
     else if (e.key === 'r') S.P.replay();
@@ -604,7 +669,7 @@
   const bidOf = (id) => String(id).replace(/^m/, '').split('-').slice(1).join('-');   // 数学题在题库里的 id（m1988-3-3 → 3-3）
   const byNo = (a, b) => a.localeCompare(b, 'en', { numeric: true });
   /* 当前模块能选的题：题单 + 讲过的，去重，按题号排 */
-  const pool = () => [...new Set(allL().concat(S.entries.map((en) => en.id)))].filter((id) => modOf(id) === S.mod).sort(byNo);
+  const pool = () => [...new Set(allL().concat(S.entries.map((en) => en.id), S.bankIds || []))].filter((id) => modOf(id) === S.mod).sort(byNo);   // S.bankIds：题目包（kit/exam.js，v44）
   /* 每道题最近一次的记录，和“没懂”标了几步（薄弱点页也用） */
   function mergeRecs(d) {
     const last = {}, flags = {};
@@ -625,16 +690,16 @@
   function bankYear(y) {
     return NV.bank[y] || (NV.bank[y] = getJSON('bank/math/' + y + '/index.json').then((a) => {
       const m = {}; (Array.isArray(a) ? a : []).forEach((x) => { if (x && x.id != null) m[String(x.id)] = mathKind(x.type); }); return m;
-    }).catch(() => ({})));
+    }).catch(() => { delete NV.bank[y]; return null; }));   // 取失败（断网）不缓存，下次再取
   }
   async function kindsOf(y) {
     if (S.mod === 'exam') return;
     const ids = pool().filter((id) => yearOf(id) === y && !NV.kinds[id]); if (!ids.length) return;
-    const b = await bankYear(y);
+    const b = await bankYear(y) || {};
     await Promise.all(ids.map(async (id) => {
       let k = b[bidOf(id)];
-      if (!k) {   // 题库里没有：q.json 的 kind / type，再没有就猜：有选项是选择题，详解超过两步是解答题，其余填空题
-        const q = await qInfo(id) || {};
+      if (!k) {   // 题库里没有：q.json 的 kind / type，再没有就按 q.json 猜：有选项是选择题，详解超过两步是解答题，其余填空题
+        const q = await qInfo(id); if (!q) return;   // q.json 也没取到：不猜、不记（v43；以前猜成填空题记着，断网开考时选择题点不了选项）
         k = mathKind(q.kind) || mathKind(q.type) || (Array.isArray(q.opts) && q.opts.length ? 'choice' : (q.steps || []).length > 2 ? 'solve' : 'fill');
       }
       NV.kinds[id] = k;
@@ -651,15 +716,16 @@
       return `<div class="yrs">${ys.map((y) => `<button class="yr${y === cur ? ' on' : ''}" data-y="${esc(y)}"><b>${esc(yrName(y))}</b>${meter(all.filter((id) => yearOf(id) === y))}</button>`).join('')}</div>`;
     }
     const inY = all.filter((id) => yearOf(id) === NV.year);
+    const exb = Kit.exam ? Kit.exam.bar(S.mod, NV.year, inY.filter((id) => !S.missing.has(id))) : '';   // 考试模式的入口条（kit/exam.js）：整卷做题 / 错题重做 / 接着做 / 成绩单
     /* 卷子这一层顶上：按题型 / 按题号 两档切换 */
     const sortBar = `<div class="nvsort">${['type', 'no'].map((k) => `<button data-sort="${k}" class="${NV.sort === k ? 'on' : ''}" aria-pressed="${NV.sort === k}">${esc(U(k === 'no' ? 'ui.nav.byNo' : 'ui.nav.byType'))}</button>`).join('')}</div>`;
     const cells = (ids) => `<div class="cells ${S.mod}">${ids.map((id, i) => { const st = stOf(id), nf = flagsOf(id); return `<button class="cell${id === S.id ? ' cur' : ''}${nf ? ' fl' : ''}${S.missing.has(id) ? ' miss' : ''}" data-id="${esc(id)}" data-s="${st}" style="--i:${i}">${esc(labelOf(id))}</button>`; }).join('')}</div>`;
-    if (NV.lv === 2 && NV.sort === 'no') return sortBar + cells(inY);   // 整张卷子按题号（pool 已经按题号排好）
+    if (NV.lv === 2 && NV.sort === 'no') return sortBar + exb + cells(inY);   // 整张卷子按题号（pool 已经按题号排好）
     if (NV.lv === 2) {
       const cur = S.id && yearOf(S.id) === NV.year ? typeOf(S.id) : null;
-      return sortBar + `<div class="tys">${TYPES[S.mod].map((k) => { const ids = inY.filter((id) => typeOf(id) === k); return ids.length ? `<button class="ty${k === cur ? ' on' : ''}" data-k="${k}"><b>${esc(U('ui.nav.' + k))}</b>${meter(ids)}</button>` : ''; }).join('')}</div>`;
+      return sortBar + exb + `<div class="tys">${TYPES[S.mod].map((k) => { const ids = inY.filter((id) => typeOf(id) === k); return ids.length ? `<button class="ty${k === cur ? ' on' : ''}" data-k="${k}"><b>${esc(U('ui.nav.' + k))}</b>${meter(ids)}</button>` : ''; }).join('')}</div>`;
     }
-    return sortBar + cells(inY.filter((id) => typeOf(id) === NV.type));
+    return sortBar + exb + cells(inY.filter((id) => typeOf(id) === NV.type));
   }
   /* 顶上一行：‹（固定在左上角，第一层时占着位置但看不见）+ 面包屑（408 › 2010 › 选择题，点前面哪一段就跳回那一层）+ ×（关掉整个抽屉） */
   function nvHead() {
@@ -719,6 +785,7 @@
   $('#nvTitle').addEventListener('click', (e) => { const b = e.target.closest('.bc[data-lv]'); if (!b || NV.alt) return; nvShow(+b.dataset.lv, -1); });
   $('#nv').addEventListener('click', (e) => {
     if (NV.alt) { NV.alt.click(e); return; }
+    const xb = e.target.closest('.exbtn'); if (xb) { if (Kit.exam) Kit.exam.click(xb); return; }   // 考试模式入口条
     const so = e.target.closest('.nvsort button'); if (so) { if (so.dataset.sort !== NV.sort) { NV.sort = so.dataset.sort; store('b2navSort', NV.sort); nvShow(NV.sort === 'no' ? 2 : NV.lv, 0); } return; }
     const y = e.target.closest('.yr'); if (y) { NV.year = y.dataset.y; nvShow(2, 1); return; }
     const t = e.target.closest('.ty'); if (t) { NV.type = t.dataset.k; nvShow(3, 1); return; }
@@ -829,7 +896,7 @@
      每 25 秒查一次 GET /feedback：有标了 done、还没看过的，气泡上出小点；面板顶上列出“重讲”，点了放（kit/redo.js），看过小点就消失。
      放重讲时右上角多一个 ×，点它或者放完再往下走，回到原讲解他发反馈的那一步。 */
   const fbp = $('#fbp');
-  const qTag = (id) => { const en = S.entries.find((x) => x.id === id); if (en) return yrName(en.year) + ' · ' + en.no; const p = String(id).split('-'); return yrName(p[0]) + ' · ' + p.slice(1).map((x) => +x || x).join('-'); };
+  const qTag = (id) => { const en = S.entries.find((x) => x.id === id); if (en) return yrName(en.year) + ' · ' + en.no; const p = String(id).split('-'); return yrName(p[0].replace(/^m(?=\d)/, '')) + ' · ' + p.slice(1).map((x) => +x || x).join('-'); };
   const fresh = (x) => !x.viewed && !S.fbSeen[x.file];
   function paintFb() {
     const rs = S.fb.filter((x) => x.status === 'done' && x.redo).reverse().slice(0, 6);
@@ -846,14 +913,14 @@
     S.fbSeen[x.file] = Date.now(); store('b2redoSeen', S.fbSeen); post('/feedback/viewed', { file: x.file }); x.viewed = x.viewed || 1; paintFb();
   }
   function leaveRedo() { const r = S.redo; if (!r) return; tryOpen(S.id, r.at != null && r.at >= 0 ? { at: r.at } : {}); }
-  $('#btnRedoX').onclick = () => (S.read ? leaveRead() : leaveRedo());
+  $('#btnRedoX').onclick = () => (S.review ? Kit.exam && Kit.exam.back() : S.read ? leaveRead() : leaveRedo());   // 从成绩单进来：回成绩单
 
   /* ---------- 薄弱点 ----------
      所有日期的答题记录（GET /records，取不到就只用本机的）加“没懂”标记，按王道小节（q.json 的 unit）一行；数学按讲次（q.json 的 topic），没有的归一组。
      每题只看最近一次：做错算“错”，点了“不会”算“不会”；“没懂”是标了几步。按 不会×3 + 错×2 + 没懂步数 排，一样按小节号。只算当前模块。
      点一行展开这一节的题，点题跳过去。每行最右一格是这一节的补练（kit/mock.js，题库 bank/mock/）：做对 / 做过几道，点了进补练；题库里没有这一节就空着。纯前端统计。 */
   const qCache = {}, uCache = {};
-  const qInfo = (id) => qCache[id] || (qCache[id] = getJSON('questions/' + id + '/q.json').catch(() => null));
+  const qInfo = (id) => qCache[id] || (qCache[id] = getJSON('questions/' + id + '/q.json').catch(() => { delete qCache[id]; return null; }));   // 取失败不缓存（v43）
   /* 小节名：先用 index.json 里这一节某道题的 topic，没有再按 tools/publish.py 的 topic() 的办法从知识块 text.json 的目录里找 */
   const unitName = (u, ids) => {
     const en = S.entries.find((x) => ids.includes(x.id) && x.topic); if (en) return Promise.resolve(en.topic);
@@ -870,7 +937,7 @@
     await Promise.all(ids.map(async (id) => {
       const r = (last[id] || {}).r || {}, skip = !!r.skip, wrong = !skip && r.correct === false, nf = (flags[id] || []).length;
       if (!skip && !wrong && !nf) return;
-      const q = await qInfo(id), math = modOf(id) === 'math', key = (q && (q.unit || (math ? q.topic : ''))) || '';
+      const q = Kit.exam && Kit.exam.isBank(id) ? Kit.exam.bankQ(id) : await qInfo(id), math = modOf(id) === 'math', key = (q && (q.unit || (math ? q.topic : ''))) || '';   // 题目包的题按题库的 unit / topic（v44）
       const row = rows[key] = rows[key] || { key, math, qs: [], wrong: 0, skip: 0, flags: 0 };
       row.qs.push({ id, wrong, skip, nf }); row.wrong += wrong; row.skip += skip; row.flags += nf;
     }));
@@ -917,7 +984,7 @@
   async function loadToday() {
     const d = await getJSON('data/today.json').catch(() => null);
     S.today = d && Array.isArray(d.list) && d.list.length ? d : null;
-    paintMods(); if (S.def) paintTag();
+    paintMods(); if (S.def) { paintTag(); paintLq(); }
   }
   /* 开机时把电脑上存的记录并进来（换了设备、清了缓存也接得上） */
   async function loadRecords() {
@@ -954,7 +1021,7 @@
         if (ok) document.documentElement.dataset.ready = '1'; else $('#app').classList.add('none');
       } else {
         const push = fresh.filter((en) => !allL().includes(en.id));
-        if (push.length && !S.pinned) { if (S.mock) S.pendPush = push[push.length - 1].id; else await open(push[push.length - 1].id, { fresh: true }); }   // 正在补练：先记下，退出补练时再跳过去
+        if (push.length && !S.pinned) { if (S.mock || S.exam) S.pendPush = push[push.length - 1].id; else await open(push[push.length - 1].id, { fresh: true }); }   // 正在补练 / 考试：先记下，退出时再跳过去
       }
     } catch (e) { if (first) $('#app').classList.add('none'); }
   }
@@ -970,6 +1037,7 @@
   })();
   /* 给 kit/mock.js（补练）用的几样 */
   S.api = { open, tryOpen, closeAll, swipeAway, toast, getJSON, post, esc, U, T, rec, today, modOf, swapPane, nvShow, NV, scrim, paintGate, paintTag, fitRail,
-    paintFb, loadFb, kbFit, qTag };   // 后面这几样给 kit/ask.js（问答、报修）
+    paintFb, loadFb, kbFit, qTag,   // 这几样给 kit/ask.js（问答、报修）
+    pool, yearOf, typeOf, labelOf, kindsOf, mergeRecs, stOf, sup, stemWithFigs, yrName, qInfo, sheet, showEmpty };   // 后面这几样给 kit/exam.js（考试模式）
   window.Board2 = S;
 })();

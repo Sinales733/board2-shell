@@ -31,6 +31,15 @@ html[data-theme=day] .dtool { box-shadow: 0 8px 24px rgba(60, 48, 30, .18); }
 /* 缩放比例：点它回到 100%、回到有笔迹的地方（无限画布，2026-11-22 换掉原来的翻页） */
 .dzm { width: 44px; height: 44px; border-radius: 10px; display: grid; place-items: center; font: 700 12px/1 var(--mono); color: var(--muted); letter-spacing: -.02em; transition: background var(--t-mid), color var(--t-mid), transform var(--m-fast); }
 .dzm span { white-space: nowrap; }
+/* v20 翻页（kit/draft.js）：工具条把手下面一组 ‹ n/N › ＋，上下两条细线隔开；补练里整组不出（hidden）。
+   v20.1：只有一页时也出 ‹ 1/1 ›（灰着），整组高度不随页数变：第一次加页工具条不长高、不重新居中，＋ 不挪位置，连点两下都落在 ＋ 上 */
+.dpg { display: flex; flex-direction: column; align-items: center; width: 44px; margin: 0 0 4px; padding: 2px 0; border-top: 1px solid var(--line2); border-bottom: 1px solid var(--line2); }
+.dpg[hidden] { display: none; }
+.dtool .dpg .ic { height: 36px; }
+.dpg .dpn { display: block; padding: 3px 0; font: 700 12px/1 var(--mono); color: var(--ink2); letter-spacing: -.02em; white-space: nowrap; }
+.dpg .dpn.x { color: var(--acc); }   /* 这一页是考试作答时的那张 */
+html[data-theme=day] .dpg .dpn.x { color: color-mix(in srgb, var(--acc) 70%, var(--ink)); }   /* 浅色底上 --acc 小字对比度只有 3.7：往 --ink 压一点 */
+.dtool.dtight .dpg .ic { height: 32px; }
 /* Apple Pencil 双击切笔 / 橡皮：被切到的那个按钮闪一下 */
 .dtool .ic.flash { animation: dflash var(--t-big) var(--ease); }
 @keyframes dflash { 0% { transform: scale(1); } 40% { transform: scale(var(--dfs, 1.16)); box-shadow: 0 0 0 3px var(--acc-soft); } 100% { transform: scale(1); } }
