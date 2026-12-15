@@ -1310,7 +1310,7 @@ final class ShotsUITests: XCTestCase {
     /// ② A/B：先关掉 ② 快甩一下，证明模拟器真的会滑（≥ 30 点，不成立这一步就红，后面那步才有意义）；再开着反方向甩一下，纸停在抬手处（±2 点）。
     /// ①：和 testInk 最后一步同一套主动造取消（按下那一刻请宿主机把"设置" App 开到前台）：手指拖纸 150 点后按住，系统收走这一下 →
     ///    纸回到拖之前（±1 点、缩放 ±0.001），网页旧稿跟着。宿主机开设置要 3–12 秒（testInk 那一步的实测），真机的取消在 7–390 毫秒，
-    ///    所以这一步之前用测试命令把 ① 的时限从 1 秒临时放到 30 秒（改的是造场景的条件，断言一条没放松），做完改回。
+    ///    所以这一步之前用测试命令把 ① 的时限从 0.25 秒临时放到 30 秒（改的是造场景的条件，断言一条没放松），做完改回。
     /// ③：测试命令 jump 造一笔首点跳变的笔画，直接给画布换上，再显式走一次和系统交笔同一个入口（系统自己回调了没有只记不判）：
     ///    修头 / 整笔删、撤销栈清空；之后正常写一笔、点撤销照常；关掉 ③ 再造同样一笔不修。整段日志里 jump trim / jump drop 正好 2 行。
     /// 结果写 palmtest.json（ci/check_selftest.py 按名单核对）。
@@ -1342,7 +1342,9 @@ final class ShotsUITests: XCTestCase {
         let src0 = c0["src"] as? String ?? "?"
         let onB = (c0["back"] as? Bool) == true, onF = (c0["fling"] as? Bool) == true, onT = (c0["trim"] as? Bool) == true
         let srcOK = src0 == "default" || src0 == "web"
-        let allOn = onB && onF && onT && srcOK
+        let age0 = c0["age"] as? Double ?? -1
+        let ageOK = src0 == "web" || abs(age0 - 0.25) < 1e-9   // 没有 palm 字段：① 的时限默认 0.25 秒
+        let allOn = onB && onF && onT && srcOK && ageOK
         let cfgLogged = s.logLines().contains { $0.contains("palm cfg back=1 fling=1 trim=1 src=\(src0)") }
         let pencilOnly = (s.native()["policy"] as? String) == "pencilOnly"
         s.step("open draft (one tap): back, fling, trim all on (page palm field absent or all on), logged", tg && opened && allOn && cfgLogged && pencilOnly,
@@ -1360,7 +1362,8 @@ final class ShotsUITests: XCTestCase {
         let f1 = fling(), lift1 = f1["viewAtLift"] as? [Double] ?? [], end1 = nv()
         let coast1 = f1["coast"] as? Double ?? 0, slid1 = dist(end1, lift1)
         let fresh1 = (f1["wall"] as? Int ?? 0) > w1
-        s.step("fling off: a fast flick coasts on (simulator makes inertia)", fresh1 && (f1["stopped"] as? Bool) == false && coast1 >= 30 && slid1 >= 30,
+        let shapes1 = lift1.count == 3 && end1.count == 3
+        s.step("fling off: a fast flick coasts on (simulator makes inertia)", shapes1 && fresh1 && (f1["stopped"] as? Bool) == false && coast1 >= 30 && slid1 >= 30,
                "fresh=\(fresh1) stopped=\(f1["stopped"] ?? "nil") coast=\(Int(coast1)) slid after lift=\(Int(slid1)) lift=\(lift1.map { Int($0) }) end=\(end1.map { Int($0) })")
         s.cmd("palm fling on")
         let w2 = fling()["wall"] as? Int ?? 0
@@ -1370,7 +1373,9 @@ final class ShotsUITests: XCTestCase {
         let coast2 = f2["coast"] as? Double ?? 0, slid2 = dist(end2, lift2)
         let fresh2 = (f2["wall"] as? Int ?? 0) > w2
         let flingLine = s.logLines().contains { $0.contains("fling v=") && $0.contains("stopped=1") }
-        s.step("fling on: the paper stops where the finger lifts", fresh2 && (f2["stopped"] as? Bool) == true && slid2 <= 2 && flingLine,
+        let shapes2 = lift2.count == 3 && end2.count == 3
+        let wouldCoast2 = coast2 >= 30   // 对照成立：这一甩系统原本也要滑 ≥ 30 点（和上一步同一个标准）
+        s.step("fling on: a flick that would coast 30pt+ stops where the finger lifts", shapes2 && fresh2 && wouldCoast2 && (f2["stopped"] as? Bool) == true && slid2 <= 2 && flingLine,
                "fresh=\(fresh2) stopped=\(f2["stopped"] ?? "nil") would coast=\(Int(coast2)) moved after lift=\(String(format: "%.2f", slid2)) logged=\(flingLine) lift=\(lift2.map { Int($0) }) end=\(end2.map { Int($0) })")
 
         // ---- ① 被系统取消的手指拖过的纸放回原处（主动造取消；① 的时限临时放到 30 秒，做完改回） ----
@@ -1397,7 +1402,7 @@ final class ShotsUITests: XCTestCase {
         if back { back = abs(v1[0] - v0[0]) <= 1 && abs(v1[1] - v0[1]) <= 1 && abs(v1[2] - v0[2]) <= 0.001 }
         var follows = wv.count == 3 && v1.count == 3
         if follows { follows = abs(wv[0] - v1[0]) < 1.5 && abs(wv[1] - v1[1]) < 1.5 && abs(wv[2] - v1[2]) < 0.002 }
-        let draggedFirst = dist(from, v0) >= 50   // 放回之前纸确实被拖走了（不是没拖动就"回到原处"）
+        let draggedFirst = from.count == 3 && dist(from, v0) >= 50   // 放回之前纸确实被拖走了（不是没拖动就"回到原处"）
         let oneBack = backLines.count == backs0 + 1
         let sameCount = s.count() == n0
         let okBack = gotCancel && oneBack && draggedFirst && back && follows && sameCount && s.isOpen()
@@ -1405,25 +1410,30 @@ final class ShotsUITests: XCTestCase {
                "cancel=\(gotCancel) \(newCancels.first.map { String($0.prefix(140)) } ?? "none") palm back lines \(backs0)->\(backLines.count) \(backLines.last.map { String($0.suffix(160)) } ?? "") view before \(v0) at cancel \(from.map { Int($0) }) after \(v1) web V \(wv) count \(n0)->\(s.count()) open=\(s.isOpen())")
         s.cmd("palm age auto")
 
-        // ---- ③ 造跳变笔：修头、整笔删、撤销栈清空；之后正常写一笔再撤销 ----
+        // ---- ③ 造跳变笔：修头、整笔删、撤销栈清空（每次造之前先真写一笔、确认撤销是亮的）；之后正常写一笔再撤销 ----
+        s.cmd("finger on")
+        s.write("before jump trim: write a normal stroke", (W * 0.15, H * 0.23), (W * 0.30, H * 0.26))
+        let undo0 = canUndo()
         let k0 = s.count(), j0 = jl()
         s.cmd("jump trim")
         let trimmed = s.until(3) { jl() == j0 + 1 }
         s.settle(0.6)
         let t1 = jt(), at1 = t1["at"] as? [Double] ?? []
-        let errTrim = dist(lastStroke(), at1)
+        let errTrim = at1.count == 2 ? dist(lastStroke(), at1) : 9999
         let trimLine = s.logLines().contains { $0.contains("jump trim: n=21 drop=1") }
-        s.step("jump trim: first point 200pt off is removed, stroke kept, undo stack cleared", trimmed && s.count() == k0 + 1 && errTrim <= 2 && trimLine && !canUndo(),
-               "fixed=\(trimmed) count \(k0)->\(s.count()) first point err \(String(format: "%.2f", errTrim)) (stroke \(lastStroke().map { Int($0) }) want \(at1)) logged=\(trimLine) canUndo=\(canUndo()) system callback sync=\(t1["systemCallbackSync"] ?? "nil") within 500ms=\(t1["systemCallbackBy500ms"] ?? "nil")")
+        let okTrim = trimmed && s.count() == k0 + 1 && errTrim <= 2 && trimLine
+        s.step("jump trim (right after an undoable real stroke): first point 200pt off is removed, stroke kept, undo stack cleared", undo0 && okTrim && !canUndo(),
+               "undo before=\(undo0) fixed=\(trimmed) count \(k0)->\(s.count()) first point err \(String(format: "%.2f", errTrim)) (stroke \(lastStroke().map { Int($0) }) want \(at1)) logged=\(trimLine) canUndo=\(canUndo()) system callback sync=\(t1["systemCallbackSync"] ?? "nil") within 500ms=\(t1["systemCallbackBy500ms"] ?? "nil")")
+        s.write("before jump drop: write a normal stroke", (W * 0.12, H * 0.42), (W * 0.25, H * 0.45))
+        let undo1 = canUndo()
         let k1 = s.count(), j1 = jl()
         s.cmd("jump drop")
         let dropped = s.until(3) { jl() == j1 + 1 }
         s.settle(0.6)
         let t2 = jt()
         let dropLine = s.logLines().contains { $0.contains("jump drop: n=2") }
-        s.step("jump drop: 2-point stroke that only jumps is deleted, undo stack cleared", dropped && s.count() == k1 && dropLine && !canUndo(),
-               "fixed=\(dropped) count \(k1)->\(s.count()) logged=\(dropLine) canUndo=\(canUndo()) system callback sync=\(t2["systemCallbackSync"] ?? "nil") within 500ms=\(t2["systemCallbackBy500ms"] ?? "nil")")
-        s.cmd("finger on")
+        s.step("jump drop (right after an undoable real stroke): 2-point stroke that only jumps is deleted, undo stack cleared", undo1 && dropped && s.count() == k1 && dropLine && !canUndo(),
+               "undo before=\(undo1) fixed=\(dropped) count \(k1)->\(s.count()) logged=\(dropLine) canUndo=\(canUndo()) system callback sync=\(t2["systemCallbackSync"] ?? "nil") within 500ms=\(t2["systemCallbackBy500ms"] ?? "nil")")
         let k2 = s.count()
         s.write("after a fix: write a normal stroke", (W * 0.15, H * 0.28), (W * 0.35, H * 0.36))
         let tu = s.tapRect(wbtn("undo"))

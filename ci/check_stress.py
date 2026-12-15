@@ -373,6 +373,8 @@ print("系统手势门在触摸结束时的状态：", gate_dist)
 # ---- 1.11 ③ 不许误伤：压力测试里 jump trim / jump drop 一行都不许有 ----
 # 现在的 testStress 只点工具条和题格（只认笔模式，手指不写字），画布上一笔都没有，这一条眼下必然是 0（判了也说明不了 ③ 准不准）；
 # 留着是防以后压力测试加了写字、③ 在快写里误伤。真正量 ③ 的是 testPalm（main）和别的测试日志的误伤扫描（check_selftest.py）
+if not os.path.exists(os.path.join(out, name + ".ink.log")):
+    bad.append(f"③ 误伤检查：{name}.ink.log 不在，没法查")
 jump_hits = [l.strip()[:200] for l in log if "jump trim:" in l or "jump drop:" in l]
 strokes_seen = sum(1 for l in log if re.search(r"strokes \d+->\d+ tool=", l))
 print(f"③ 误伤检查：画布交笔 {strokes_seen} 次，jump trim / jump drop {len(jump_hits)} 行")

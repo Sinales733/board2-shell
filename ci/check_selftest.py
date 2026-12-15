@@ -67,8 +67,9 @@ def check_main():
   check(on.get("legacySource") == "fixture", f"在线：旧笔迹样本不是示例页里那份（{on.get('legacySource')}）")
   check(on.get("legacyReadSame") is True, f"在线：旧笔迹样本读出来不一样（来源 {on.get('legacySource')}，读到 {on.get('legacyStrokes')} 笔）")
   # 1.11 防手掌（InkLayer.palmSelfTest，纯函数）：网页 palm 字段解析、③ 首点跳变判据的边界、修头保留墨水 / 变换 / 蒙版 / 创建时间
-  check(on.get("palmCfgParse") is True, "在线：palm 字段解析不对（没有字段 / null / 类型不对都该全开，0 / false 才关）")
+  check(on.get("palmCfgParse") is True, f"在线：palm 字段解析不对（没有字段 / null / 类型不对都该全开，0 / false 才关；age 没有 / 不是数 = 250，夹在 50–2000）{on.get('palmAgeCases')}")
   check(on.get("jumpCheckCases") is True, f"在线：首点跳变判据不对 {on.get('jumpCheckGot')}")
+  check(on.get("inkEndCases") is True, f"在线：③ 认刚写的那一笔的规则不对 {on.get('inkEndGot')}")
   check(on.get("jumpTrimKeeps") is True, "在线：修头后的笔画没保住原来的属性，或者剩不到 2 个点 / drop=0 时没拒绝")
 
   off = load("selftest-offline.json")
@@ -243,10 +244,12 @@ if has("main"):
 # 防手掌（1.11，testPalm，main 部分，横屏一遍）
 PALM_STEPS = ["open draft (one tap): back, fling, trim all on (page palm field absent or all on), logged",
               "fling off: a fast flick coasts on (simulator makes inertia)",
-              "fling on: the paper stops where the finger lifts",
+              "fling on: a flick that would coast 30pt+ stops where the finger lifts",
               "system takes a finger that dragged the paper (another app opened): paper back where it was, old draft follows",
-              "jump trim: first point 200pt off is removed, stroke kept, undo stack cleared",
-              "jump drop: 2-point stroke that only jumps is deleted, undo stack cleared",
+              "before jump trim: write a normal stroke",
+              "jump trim (right after an undoable real stroke): first point 200pt off is removed, stroke kept, undo stack cleared",
+              "before jump drop: write a normal stroke",
+              "jump drop (right after an undoable real stroke): 2-point stroke that only jumps is deleted, undo stack cleared",
               "after a fix: write a normal stroke", "after a fix: toolbar undo removes that normal stroke",
               "trim off: the same synthetic stroke is left as it is",
               "ink log: exactly 2 jump trim / jump drop lines (the two synthetic strokes)",
@@ -255,15 +258,15 @@ if has("main"):
     list_check("palmtest.json", "防手掌", PALM_STEPS)
 
 
-def jump_lines_in(fnames):
-    """这些 ink 日志里 ③ 动过手的行（jump trim: / jump drop:）。别的测试都是 0.3 秒按住再 250 点 / 秒慢拖，③ 一笔都不该动"""
+def lines_in(fnames, keys):
+    """这些 ink 日志里含 keys 之一的行"""
     hits = []
     for fn in fnames:
         p = os.path.join(out, fn)
         if not os.path.exists(p):
             continue
         for line in open(p, encoding="utf-8", errors="replace"):
-            if "jump trim:" in line or "jump drop:" in line:
+            if any(k in line for k in keys):
                 hits.append(f"{fn}: {line.strip()[:160]}")
     return hits
 
@@ -276,13 +279,17 @@ def ink_logs(prefixes):
     return [n for n in names_ if n.endswith(".ink.log") and any(n.startswith(p) for p in prefixes)]
 
 
-# ③ 不许误伤：除了 testPalm 自己造的两笔，别的真实触摸测试的日志里一行 jump trim / jump drop 都不许有
+# 不许误伤（别的真实触摸测试都是 0.3 秒按住再 250 点 / 秒慢拖、挪纸的手指正常抬起）：
+# ③ 除了 testPalm 自己造的两笔，别的日志里一行 jump trim / jump drop 都不许有；① 别的日志里一行 palm back: 都不许有（testInk 主动造取消那一下按在工具条上，纸没动）
 JUMP_SCAN = (["inktest-", "snaptest", "snaprect"] if has("ink") else []) + (["inktestw-"] if has("inkw") else []) + (["ghosttest"] if has("main") else [])
 if JUMP_SCAN:
     scanned = ink_logs(JUMP_SCAN)
-    jl = jump_lines_in(scanned)
-    print(f"③ 误伤检查：看了 {len(scanned)} 个 ink 日志 {scanned}，jump trim / jump drop {len(jl)} 行")
+    check(len(scanned) > 0, f"误伤检查一个 ink 日志都没找到（找的前缀 {JUMP_SCAN}）：等于没查")
+    jl = lines_in(scanned, ("jump trim:", "jump drop:"))
+    pb = lines_in(scanned, ("palm back:",))
+    print(f"误伤检查：看了 {len(scanned)} 个 ink 日志 {scanned}，jump trim / jump drop {len(jl)} 行，palm back {len(pb)} 行")
     check(not jl, f"③ 在别的测试里动了笔画：{jl[:4]}")
+    check(not pb, f"① 在别的测试里把纸放回了：{pb[:4]}")
 
 print("===== 自检结果 =====")
 if bad:
