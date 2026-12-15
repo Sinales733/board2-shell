@@ -1,5 +1,5 @@
 """云端模拟器跑完以后检查自检结果，有一条不对就让 CI 变红（exit 1）。用法：python3 ci/check_selftest.py <输出目录> [部分]
-部分（和 ci/sim_shots.sh 一样）：main = 截图、自检 + testGhost；ink = 全屏 testInk + testSnap + testSnapRect；inkw = 窗口模式 testInk；all（默认）= 全部。
+部分（和 ci/sim_shots.sh 一样）：main = 截图、自检 + testGhost + testPalm（1.11）；ink = 全屏 testInk + testSnap + testSnapRect；inkw = 窗口模式 testInk；all（默认）= 全部。
 每一部分查的东西和 1.8 整套时一条不少，只是按部分分开查。"""
 import json
 import os
@@ -66,6 +66,10 @@ def check_main():
   check(on.get("mergeRoundTrip") is True, f"在线：存盘读回再合并，笔画变多了（creationDate 全精度相等={on.get('creationDateExactAfterRoundTrip')}）")
   check(on.get("legacySource") == "fixture", f"在线：旧笔迹样本不是示例页里那份（{on.get('legacySource')}）")
   check(on.get("legacyReadSame") is True, f"在线：旧笔迹样本读出来不一样（来源 {on.get('legacySource')}，读到 {on.get('legacyStrokes')} 笔）")
+  # 1.11 防手掌（InkLayer.palmSelfTest，纯函数）：网页 palm 字段解析、③ 首点跳变判据的边界、修头保留墨水 / 变换 / 蒙版 / 创建时间
+  check(on.get("palmCfgParse") is True, "在线：palm 字段解析不对（没有字段 / null / 类型不对都该全开，0 / false 才关）")
+  check(on.get("jumpCheckCases") is True, f"在线：首点跳变判据不对 {on.get('jumpCheckGot')}")
+  check(on.get("jumpTrimKeeps") is True, "在线：修头后的笔画没保住原来的属性，或者剩不到 2 个点 / drop=0 时没拒绝")
 
   off = load("selftest-offline.json")
   check(off.get("ready") is True, "离线：页面没就绪")
@@ -235,6 +239,50 @@ if has("ink"):
     list_check("snaprecttest.json", "按范围导出", SNAPRECT_STEPS)
 if has("main"):
     list_check("ghosttest.json", "换纸残影", GHOST_STEPS)
+
+# 防手掌（1.11，testPalm，main 部分，横屏一遍）
+PALM_STEPS = ["open draft (one tap): back, fling, trim all on (page palm field absent or all on), logged",
+              "fling off: a fast flick coasts on (simulator makes inertia)",
+              "fling on: the paper stops where the finger lifts",
+              "system takes a finger that dragged the paper (another app opened): paper back where it was, old draft follows",
+              "jump trim: first point 200pt off is removed, stroke kept, undo stack cleared",
+              "jump drop: 2-point stroke that only jumps is deleted, undo stack cleared",
+              "after a fix: write a normal stroke", "after a fix: toolbar undo removes that normal stroke",
+              "trim off: the same synthetic stroke is left as it is",
+              "ink log: exactly 2 jump trim / jump drop lines (the two synthetic strokes)",
+              "record only: a fast real stroke (3000 pt/s)"]
+if has("main"):
+    list_check("palmtest.json", "防手掌", PALM_STEPS)
+
+
+def jump_lines_in(fnames):
+    """这些 ink 日志里 ③ 动过手的行（jump trim: / jump drop:）。别的测试都是 0.3 秒按住再 250 点 / 秒慢拖，③ 一笔都不该动"""
+    hits = []
+    for fn in fnames:
+        p = os.path.join(out, fn)
+        if not os.path.exists(p):
+            continue
+        for line in open(p, encoding="utf-8", errors="replace"):
+            if "jump trim:" in line or "jump drop:" in line:
+                hits.append(f"{fn}: {line.strip()[:160]}")
+    return hits
+
+
+def ink_logs(prefixes):
+    try:
+        names_ = sorted(os.listdir(out))
+    except Exception:  # noqa: BLE001
+        return []
+    return [n for n in names_ if n.endswith(".ink.log") and any(n.startswith(p) for p in prefixes)]
+
+
+# ③ 不许误伤：除了 testPalm 自己造的两笔，别的真实触摸测试的日志里一行 jump trim / jump drop 都不许有
+JUMP_SCAN = (["inktest-", "snaptest", "snaprect"] if has("ink") else []) + (["inktestw-"] if has("inkw") else []) + (["ghosttest"] if has("main") else [])
+if JUMP_SCAN:
+    scanned = ink_logs(JUMP_SCAN)
+    jl = jump_lines_in(scanned)
+    print(f"③ 误伤检查：看了 {len(scanned)} 个 ink 日志 {scanned}，jump trim / jump drop {len(jl)} 行")
+    check(not jl, f"③ 在别的测试里动了笔画：{jl[:4]}")
 
 print("===== 自检结果 =====")
 if bad:

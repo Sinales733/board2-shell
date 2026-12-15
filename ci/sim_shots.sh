@@ -3,7 +3,7 @@
 # 打开 App 摆出各个画面截图、横竖屏都拍、连得上 / 连不上各自检一次。结果放进 <输出目录>。
 # 用法：ci/sim_shots.sh <输出目录> [部分]   只在 GitHub Actions 的 Mac 上跑。
 # 部分（1.9 起拆开并排跑，每个任务都在 1 小时以内；r40 整套串着跑要 74 分钟）：
-#   main  = 动效录像 testMotion + 截图和自检 testShots + 换纸残影 testGhost（1.10）
+#   main  = 动效录像 testMotion + 截图和自检 testShots + 换纸残影 testGhost（1.10）+ 防手掌 testPalm（1.11）
 #   ink   = 全屏真实触摸写字 testInk + 带上草稿纸 testSnap + 按纸面范围导出 testSnapRect（1.10）
 #   inkw  = 窗口模式 testInk
 #   all   = 以上全部（不写就是 all，和 1.8 一样一台机器串着跑）
@@ -69,7 +69,7 @@ if git log -1 --format=%s | grep -q '^诊断'; then
   exit 1
 fi
 
-RC_MOTION=0; RC=0; RC_INK=0; RC_SNAP=0; RC_INKW=0; RC_SNAPRECT=0; RC_GHOST=0
+RC_MOTION=0; RC=0; RC_INK=0; RC_SNAP=0; RC_INKW=0; RC_SNAPRECT=0; RC_GHOST=0; RC_PALM=0
 if has main; then
 # 动效录像：跑 testMotion 的同时录屏（启动淡入、设置面板开关、离线标记收展）
 xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$OUT/motion.mp4" > "$OUT/record.log" 2>&1 &
@@ -117,6 +117,9 @@ RC=$?
 # 换纸残影（1.10）：写过字的纸换到空纸，打开前换新画布、纸上确实是空的
 xcodebuild test-without-building "${COMMON[@]}" -only-testing:Board2ShotsUITests/ShotsUITests/testGhost > "$OUT/xctest-ghost.log" 2>&1
 RC_GHOST=$?
+# 防手掌（1.11）：关惯性、被系统取消的手指拖走的纸放回（用上面的看门主动造取消）、落笔首点跳变修头 / 删假笔
+xcodebuild test-without-building "${COMMON[@]}" -only-testing:Board2ShotsUITests/ShotsUITests/testPalm > "$OUT/xctest-palm.log" 2>&1
+RC_PALM=$?
 fi
 
 if has ink; then
@@ -155,6 +158,7 @@ grep -E "^INK " "$OUT/xctest-ink.log" 2>/dev/null | head -n 80
 grep -E "^SNAP " "$OUT/xctest-snap.log" 2>/dev/null | head -n 40
 grep -E "^SNAPRECT " "$OUT/xctest-snaprect.log" 2>/dev/null | head -n 40
 grep -E "^GHOST " "$OUT/xctest-ghost.log" 2>/dev/null | head -n 40
+grep -E "^PALM " "$OUT/xctest-palm.log" 2>/dev/null | head -n 40
 grep -E "^INK .*ok=false" "$OUT/xctest-ink-windowed.log" 2>/dev/null | head -n 40
 cp Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png "$OUT/icon-1024.png" 2>/dev/null
 cp -R "$HOME/b2shots/." "$OUT/" 2>/dev/null || echo "没有截图输出（~/b2shots 不在）"
@@ -164,10 +168,10 @@ echo "===== selftest-offline ====="; cat "$OUT/selftest-offline.json" 2>/dev/nul
 echo "===== posts after replay ====="; cat "$OUT/stub-posts-after-replay.json" 2>/dev/null; echo
 echo "===== app log (JS errors) ====="; grep "Board2Shell JS" "$OUT/app.log" | head -n 40
 ls -la "$OUT"
-echo "part=$PART xcodebuild test exit codes: shots=$RC ink=$RC_INK snap=$RC_SNAP snaprect=$RC_SNAPRECT ghost=$RC_GHOST ink-windowed=$RC_INKW motion=$RC_MOTION"
+echo "part=$PART xcodebuild test exit codes: shots=$RC ink=$RC_INK snap=$RC_SNAP snaprect=$RC_SNAPRECT ghost=$RC_GHOST palm=$RC_PALM ink-windowed=$RC_INKW motion=$RC_MOTION"
 # 自检有一条不对、或者有截图没等到就绪：让 CI 变红（截图仍然照常上传）
 echo "===== 主线程卡顿归类 ====="; python3 ci/classify_stalls.py "$OUT" || true
 python3 ci/check_selftest.py "$OUT" "$PART"
 CHECK=$?
-if [ $RC -ne 0 ] || [ $RC_INK -ne 0 ] || [ $RC_SNAP -ne 0 ] || [ $RC_SNAPRECT -ne 0 ] || [ $RC_GHOST -ne 0 ] || [ $RC_INKW -ne 0 ] || [ $RC_MOTION -ne 0 ] || [ $CHECK -ne 0 ]; then exit 1; fi
+if [ $RC -ne 0 ] || [ $RC_INK -ne 0 ] || [ $RC_SNAP -ne 0 ] || [ $RC_SNAPRECT -ne 0 ] || [ $RC_GHOST -ne 0 ] || [ $RC_PALM -ne 0 ] || [ $RC_INKW -ne 0 ] || [ $RC_MOTION -ne 0 ] || [ $CHECK -ne 0 ]; then exit 1; fi
 exit 0

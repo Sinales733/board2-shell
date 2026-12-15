@@ -1304,6 +1304,157 @@ final class ShotsUITests: XCTestCase {
         s.finish(outDir.appendingPathComponent("ghosttest.json"))
     }
 
+    // MARK: - 1.11 防手掌（① 被取消的手指带走的纸放回、② 关惯性、③ 落笔首点跳变）
+
+    /// 横屏一遍（main 那台，只跑这一遍），每个动作只做一次、不重试。示例页的 draft.js 不带 palm 字段：App 按"没有这个字段 = 全开"；开关用测试命令 palm 切。
+    /// ② A/B：先关掉 ② 快甩一下，证明模拟器真的会滑（≥ 30 点，不成立这一步就红，后面那步才有意义）；再开着反方向甩一下，纸停在抬手处（±2 点）。
+    /// ①：和 testInk 最后一步同一套主动造取消（按下那一刻请宿主机把"设置" App 开到前台）：手指拖纸 150 点后按住，系统收走这一下 →
+    ///    纸回到拖之前（±1 点、缩放 ±0.001），网页旧稿跟着。宿主机开设置要 3–12 秒（testInk 那一步的实测），真机的取消在 7–390 毫秒，
+    ///    所以这一步之前用测试命令把 ① 的时限从 1 秒临时放到 30 秒（改的是造场景的条件，断言一条没放松），做完改回。
+    /// ③：测试命令 jump 造一笔首点跳变的笔画，直接给画布换上，再显式走一次和系统交笔同一个入口（系统自己回调了没有只记不判）：
+    ///    修头 / 整笔删、撤销栈清空；之后正常写一笔、点撤销照常；关掉 ③ 再造同样一笔不修。整段日志里 jump trim / jump drop 正好 2 行。
+    /// 结果写 palmtest.json（ci/check_selftest.py 按名单核对）。
+    func testPalm() {
+        _ = http("_online"); _ = http("_nodrafts")
+        let s = InkSession("palmtest-landscape", out: outDir, server: server, ori: .landscapeLeft, tag: "PALM")
+        s.launch(); s.cmd("resetall"); s.app.terminate(); s.launch()
+        _ = s.app.webViews.firstMatch.waitForExistence(timeout: 10)
+        s.cmd("nudgeoff")   // 和 testGhost 一样：网页不推缩放（这里要比取景窗，不能有网页自己挪的）
+        func nv() -> [Double] { s.native()["view"] as? [Double] ?? [] }
+        func cfg() -> [String: Any] { s.native()["palm"] as? [String: Any] ?? [:] }
+        func fling() -> [String: Any] { s.native()["lastFling"] as? [String: Any] ?? [:] }
+        func jl() -> Int { s.native()["jumpLines"] as? Int ?? -1 }
+        func jt() -> [String: Any] { s.native()["jumpTest"] as? [String: Any] ?? [:] }
+        func canUndo() -> Bool { (s.native()["canUndo"] as? Bool) == true }
+        func lastStroke() -> [Double] { (s.native()["strokes"] as? [[Double]])?.last ?? [] }
+        func wbtn(_ k: String) -> [Double]? { (s.web()["btn"] as? [String: Any])?[k] as? [Double] }
+        func dist(_ a: [Double], _ b: [Double]) -> Double {
+            guard a.count >= 2, b.count >= 2 else { return 9999 }
+            return hypot(a[0] - b[0], a[1] - b[1])
+        }
+        func jumpLog() -> [String] { s.logLines().filter { $0.contains("jump trim:") || $0.contains("jump drop:") } }
+
+        let tg = s.tapToggle()
+        let opened = s.until(3) { s.isOpen() }
+        s.settle(0.8)
+        let c0 = cfg()
+        // 示例页的 draft.js 现在不带 palm 字段（src=default）；以后同步了网页、带上全开的字段（src=web）也算对：两种都要全开
+        let src0 = c0["src"] as? String ?? "?"
+        let onB = (c0["back"] as? Bool) == true, onF = (c0["fling"] as? Bool) == true, onT = (c0["trim"] as? Bool) == true
+        let srcOK = src0 == "default" || src0 == "web"
+        let allOn = onB && onF && onT && srcOK
+        let cfgLogged = s.logLines().contains { $0.contains("palm cfg back=1 fling=1 trim=1 src=\(src0)") }
+        let pencilOnly = (s.native()["policy"] as? String) == "pencilOnly"
+        s.step("open draft (one tap): back, fling, trim all on (page palm field absent or all on), logged", tg && opened && allOn && cfgLogged && pencilOnly,
+               "tapped=\(tg) open=\(opened) palm=\(c0) logged=\(cfgLogged) policy=\(s.native()["policy"] ?? "nil")")
+
+        // ---- ② 关惯性：先关掉甩一下（证明会滑），再开着反方向甩一下（停在抬手处） ----
+        let (W, H) = s.wh()
+        func flick(_ a: (Double, Double), _ b: (Double, Double)) {
+            s.at(a.0, a.1).press(forDuration: 0.05, thenDragTo: s.at(b.0, b.1), withVelocity: XCUIGestureVelocity(3000), thenHoldForDuration: 0)
+        }
+        s.cmd("palm fling off")
+        let w1 = fling()["wall"] as? Int ?? 0
+        flick((W * 0.45, H * 0.55), (W * 0.15, H * 0.55))
+        s.settle(3.0)
+        let f1 = fling(), lift1 = f1["viewAtLift"] as? [Double] ?? [], end1 = nv()
+        let coast1 = f1["coast"] as? Double ?? 0, slid1 = dist(end1, lift1)
+        let fresh1 = (f1["wall"] as? Int ?? 0) > w1
+        s.step("fling off: a fast flick coasts on (simulator makes inertia)", fresh1 && (f1["stopped"] as? Bool) == false && coast1 >= 30 && slid1 >= 30,
+               "fresh=\(fresh1) stopped=\(f1["stopped"] ?? "nil") coast=\(Int(coast1)) slid after lift=\(Int(slid1)) lift=\(lift1.map { Int($0) }) end=\(end1.map { Int($0) })")
+        s.cmd("palm fling on")
+        let w2 = fling()["wall"] as? Int ?? 0
+        flick((W * 0.15, H * 0.55), (W * 0.45, H * 0.55))
+        s.settle(3.0)
+        let f2 = fling(), lift2 = f2["viewAtLift"] as? [Double] ?? [], end2 = nv()
+        let coast2 = f2["coast"] as? Double ?? 0, slid2 = dist(end2, lift2)
+        let fresh2 = (f2["wall"] as? Int ?? 0) > w2
+        let flingLine = s.logLines().contains { $0.contains("fling v=") && $0.contains("stopped=1") }
+        s.step("fling on: the paper stops where the finger lifts", fresh2 && (f2["stopped"] as? Bool) == true && slid2 <= 2 && flingLine,
+               "fresh=\(fresh2) stopped=\(f2["stopped"] ?? "nil") would coast=\(Int(coast2)) moved after lift=\(String(format: "%.2f", slid2)) logged=\(flingLine) lift=\(lift2.map { Int($0) }) end=\(end2.map { Int($0) })")
+
+        // ---- ① 被系统取消的手指拖过的纸放回原处（主动造取消；① 的时限临时放到 30 秒，做完改回） ----
+        s.cmd("palm age 30")
+        let v0 = nv(), n0 = s.count()
+        let cancelURL = outDir.appendingPathComponent(s.name + ".cancel.log")
+        func cancelLines() -> [String] {
+            ((try? String(contentsOf: cancelURL, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+        }
+        let cl0 = cancelLines().count
+        let backs0 = s.logLines().filter { $0.contains("palm back:") }.count
+        let arm = outDir.appendingPathComponent("interrupt.arm")
+        try? "1".write(to: arm, atomically: true, encoding: .utf8)
+        s.at(W * 0.40, H * 0.45).press(forDuration: 0.05, thenDragTo: s.at(W * 0.40 + 120, H * 0.45 + 90), withVelocity: XCUIGestureVelocity(300), thenHoldForDuration: 20.0)
+        try? FileManager.default.removeItem(at: arm)
+        s.app.activate(); s.settle(2.5)
+        let newCancels = Array(cancelLines().dropFirst(cl0))
+        let gotCancel = newCancels.contains { $0.hasPrefix("native touch cancelled") }
+        let backLines = s.logLines().filter { $0.contains("palm back:") }
+        let lpb = s.native()["lastPalmBack"] as? [String: Any] ?? [:]
+        let from = lpb["from"] as? [Double] ?? []
+        let v1 = nv(), wv = s.web()["V"] as? [Double] ?? []
+        var back = v0.count == 3 && v1.count == 3
+        if back { back = abs(v1[0] - v0[0]) <= 1 && abs(v1[1] - v0[1]) <= 1 && abs(v1[2] - v0[2]) <= 0.001 }
+        var follows = wv.count == 3 && v1.count == 3
+        if follows { follows = abs(wv[0] - v1[0]) < 1.5 && abs(wv[1] - v1[1]) < 1.5 && abs(wv[2] - v1[2]) < 0.002 }
+        let draggedFirst = dist(from, v0) >= 50   // 放回之前纸确实被拖走了（不是没拖动就"回到原处"）
+        let oneBack = backLines.count == backs0 + 1
+        let sameCount = s.count() == n0
+        let okBack = gotCancel && oneBack && draggedFirst && back && follows && sameCount && s.isOpen()
+        s.step("system takes a finger that dragged the paper (another app opened): paper back where it was, old draft follows", okBack,
+               "cancel=\(gotCancel) \(newCancels.first.map { String($0.prefix(140)) } ?? "none") palm back lines \(backs0)->\(backLines.count) \(backLines.last.map { String($0.suffix(160)) } ?? "") view before \(v0) at cancel \(from.map { Int($0) }) after \(v1) web V \(wv) count \(n0)->\(s.count()) open=\(s.isOpen())")
+        s.cmd("palm age auto")
+
+        // ---- ③ 造跳变笔：修头、整笔删、撤销栈清空；之后正常写一笔再撤销 ----
+        let k0 = s.count(), j0 = jl()
+        s.cmd("jump trim")
+        let trimmed = s.until(3) { jl() == j0 + 1 }
+        s.settle(0.6)
+        let t1 = jt(), at1 = t1["at"] as? [Double] ?? []
+        let errTrim = dist(lastStroke(), at1)
+        let trimLine = s.logLines().contains { $0.contains("jump trim: n=21 drop=1") }
+        s.step("jump trim: first point 200pt off is removed, stroke kept, undo stack cleared", trimmed && s.count() == k0 + 1 && errTrim <= 2 && trimLine && !canUndo(),
+               "fixed=\(trimmed) count \(k0)->\(s.count()) first point err \(String(format: "%.2f", errTrim)) (stroke \(lastStroke().map { Int($0) }) want \(at1)) logged=\(trimLine) canUndo=\(canUndo()) system callback sync=\(t1["systemCallbackSync"] ?? "nil") within 500ms=\(t1["systemCallbackBy500ms"] ?? "nil")")
+        let k1 = s.count(), j1 = jl()
+        s.cmd("jump drop")
+        let dropped = s.until(3) { jl() == j1 + 1 }
+        s.settle(0.6)
+        let t2 = jt()
+        let dropLine = s.logLines().contains { $0.contains("jump drop: n=2") }
+        s.step("jump drop: 2-point stroke that only jumps is deleted, undo stack cleared", dropped && s.count() == k1 && dropLine && !canUndo(),
+               "fixed=\(dropped) count \(k1)->\(s.count()) logged=\(dropLine) canUndo=\(canUndo()) system callback sync=\(t2["systemCallbackSync"] ?? "nil") within 500ms=\(t2["systemCallbackBy500ms"] ?? "nil")")
+        s.cmd("finger on")
+        let k2 = s.count()
+        s.write("after a fix: write a normal stroke", (W * 0.15, H * 0.28), (W * 0.35, H * 0.36))
+        let tu = s.tapRect(wbtn("undo"))
+        let undone = s.until(2) { s.count() == k2 }
+        s.settle(0.5)
+        s.step("after a fix: toolbar undo removes that normal stroke", tu && undone, "tapped=\(tu) count \(k2 + 1)->\(s.count())")
+
+        // ---- ③ 关掉：同样一笔不修 ----
+        s.cmd("palm trim off")
+        let k3 = s.count(), j3 = jl()
+        s.cmd("jump trim")
+        s.settle(1.0)
+        let at3 = jt()["at"] as? [Double] ?? []
+        let errOff = at3.count == 2 ? dist(lastStroke(), [at3[0] + 200, at3[1]]) : 9999
+        let offLine = s.logLines().contains { $0.contains("jump skip: why=off kind=trim") }
+        s.step("trim off: the same synthetic stroke is left as it is", s.count() == k3 + 1 && jl() == j3 && errOff <= 2 && offLine,
+               "count \(k3)->\(s.count()) jumpLines \(j3)->\(jl()) first point err from the jump spot \(String(format: "%.2f", errOff)) logged=\(offLine)")
+        s.cmd("palm auto")
+
+        let jumps = jumpLog()
+        s.step("ink log: exactly 2 jump trim / jump drop lines (the two synthetic strokes)", jumps.count == 2, "lines=\(jumps.count) \(jumps.prefix(4))")
+
+        // ---- 只记不判：真拖动写一笔快的（3000 点 / 秒，比真机最快的落笔第一段还快），看 ③ 动没动它 ----
+        let k4 = s.count(), j4 = jl()
+        s.at(W * 0.15, H * 0.70).press(forDuration: 0.05, thenDragTo: s.at(W * 0.40, H * 0.74), withVelocity: XCUIGestureVelocity(3000), thenHoldForDuration: 0.2)
+        _ = s.until(2) { s.count() != k4 }
+        s.settle(0.8)
+        s.step("record only: a fast real stroke (3000 pt/s)", true, "count \(k4)->\(s.count()) jumpLines \(j4)->\(jl()) \(jumpLog().suffix(1))")
+        s.finish(outDir.appendingPathComponent("palmtest.json"))
+    }
+
     /// 两张截图（PNG）逐像素比，跳过 skip 里的矩形（屏幕点坐标），返回不同的像素个数
     /// 逐像素比两张整屏截图。skip 是 App 里的坐标（点）；win 是 App 窗口在屏幕上的框、scrW 是屏幕宽（点），W 是 App 自己的宽（点）。
     /// 窗口外面（窗口模式下系统画的墙纸、时间）不比；scrSkip 是屏幕坐标里不比的框（系统的窗口按钮、缩放把手）。
