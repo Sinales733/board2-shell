@@ -1066,6 +1066,12 @@ extension ShellViewController {
         case "finger":
             // on = 强制手指也写（模拟器没有笔）；auto = 跟工具条的手指书写开关走
             ink?.testFinger(parts.count > 1 && parts[1] == "on" ? true : nil)
+        case "palm":
+            // 1.11 testPalm：palm back|fling|trim on|off、palm age <秒>|auto、palm auto（开关覆盖网页的 palm 字段）
+            ink?.testPalm(Array(parts.dropFirst()))
+        case "jump":
+            // 1.11 testPalm：造一笔首点跳变的笔画（trim：剩 20 个点要修头；drop：只剩 1 个点要整笔删）
+            ink?.testJump(parts.count > 1 ? parts[1] : "trim")
         default:
             break
         }

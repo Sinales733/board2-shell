@@ -24,6 +24,8 @@ enum TouchClock {
     private static var grState: [ObjectIdentifier: Int] = [:]
     /// 按下时刻（墙上毫秒），记第一次移动用；记过第一次移动的就删掉
     private static var downAt: [ObjectIdentifier: (Int64, CGPoint)] = [:]
+    /// 1.11：系统分发完一批触摸以后调（不看日志开关；草稿纸用它看"被系统取消的手指"，见 InkLayer.afterTouches）。只读触摸，不改去向
+    static var onTouches: ((UIEvent) -> Void)?
 
     static func install() {
         let c: AnyClass = UIApplication.self
@@ -82,7 +84,9 @@ enum TouchClock {
             }
             downAt[ObjectIdentifier(t)] = (ms, p)
             if downAt.count > 40 { downAt.removeAll() }
-            InkDiag.shared.log("touch began \(kind) t=\(ms) recv=\(recv) at \(rec.1),\(rec.2) view=\(v)\(ids(t))")
+            // 1.11：触点半径（majorRadius ± 容差，点），手掌和手指、笔分得开分不开，以后看真机日志定
+            let r = String(format: " r=%.1f±%.1f", Double(t.majorRadius), Double(t.majorRadiusTolerance))
+            InkDiag.shared.log("touch began \(kind) t=\(ms) recv=\(recv) at \(rec.1),\(rec.2) view=\(v)\(ids(t))\(r)")
         case .moved:
             if let d = downAt.removeValue(forKey: ObjectIdentifier(t)) {
                 InkDiag.shared.log("touch first move \(kind) +\(ms - d.0)ms after down, moved \(Int(hypot(p.x - d.1.x, p.y - d.1.y)))pt at \(rec.1),\(rec.2)")
@@ -180,6 +184,7 @@ extension UIApplication {
         for t in ts where t.phase == .began || t.phase == .moved || t.phase == .ended || t.phase == .cancelled { TouchClock.record(t) }
         b2_sendEvent(e)   // 换过实现：这里调的是系统原来的 sendEvent
         if on { TouchClock.afterDispatch(ts) }
+        if e.type == .touches, let hook = TouchClock.onTouches { hook(e) }
     }
 }
 

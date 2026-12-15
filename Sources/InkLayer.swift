@@ -87,6 +87,48 @@ final class InkLayer: NSObject {
     private var canvasSerial = 1
     private var ghostInfo: [String: Any] = [:]
 
+    // MARK: 1.11 防手掌（① 纸被带走放回、② 关惯性、③ 落笔首点跳变）
+
+    /// 三项开关：网页状态消息的 palm 字段（{back, fling, trim}，1 / 0）；没有这个字段 = 全开。截图模式的测试命令可以覆盖
+    struct PalmCfg: Equatable { var back = true; var fling = true; var trim = true }
+    private var webPalm = PalmCfg()
+    private var webPalmSrc = "default"
+    private var palmOverride: PalmCfg?
+    private var palmCfgLogged = false
+    private var palm: PalmCfg { palmOverride ?? webPalm }
+    /// ①：被取消的手指按下后多久以内才算（秒）；测试命令 palm age 可改（模拟器里造取消要等宿主机 3–12 秒）
+    private var palmMaxAge: TimeInterval = 1.0
+    /// ①：一次挪纸 / 缩放的手势段。每次开始拖、开始缩放存一张取景窗快照（最多 8 张）；停下记时刻和取景窗。
+    /// 清掉的地方：setView（程序摆取景窗，含放回本身）、load、openUI、closeUI、renewCanvas、笔落下（drawingGesture began）
+    fileprivate struct PalmSnap { let at: TimeInterval; let x: CGFloat; let y: CGFloat; let z: CGFloat }
+    fileprivate struct PalmEpisode {
+        var snaps: [PalmSnap] = []
+        var endedAt: TimeInterval?
+        var endX: CGFloat = 0
+        var endY: CGFloat = 0
+        var endZ: CGFloat = 0
+    }
+    private var episode: PalmEpisode?
+    /// ①：落在纸上（身上挂着画布的拖动 / 缩放识别器）的手指按下时刻（开机以来秒，和 UITouch.timestamp 同一个钟）；抬起 / 取消时删，最多 20 个
+    private var fingerDown: [ObjectIdentifier: TimeInterval] = [:]
+    /// 测试用：最近一次放回、最近一次抬手的惯性（状态文件）
+    private var lastPalmBack: [String: Any] = [:]
+    private var lastFling: [String: Any] = [:]
+
+    /// ③：一笔交到画布时判出来的"首点跳变"，等笔抬起、上一笔交完再一次处理（一批共用画布、题号、读盘序号、截止时刻）
+    struct JumpVerdict { let whole: Bool; let drop: Int; let n: Int; let seg: CGFloat; let dt: Double; let ext: CGFloat; let restDur: Double }
+    fileprivate struct JumpItem { let key: String; let whole: Bool; let drop: Int; let note: String }
+    fileprivate struct JumpBatch { var items: [JumpItem]; let canvasRef: ObjectIdentifier; let id: String?; let token: Int; let until: TimeInterval; var waitLogged: Bool }
+    private var jumpBatch: JumpBatch?
+    private var jumpChain = false
+    /// ③ 保险丝：最近 60 秒里动过手的每一笔的时刻；超过 40 笔就本次运行关掉 ③
+    private var jumpDone: [TimeInterval] = []
+    private var jumpFuse = false
+    private var jumpLines = 0
+    /// 测试用：canvasViewDrawingDidChange 被系统调了几次；造跳变笔的那一次
+    private var drawChangeCalls = 0
+    private var jumpTestInfo: [String: Any] = [:]
+
     /// 在页面最开头告诉网页：这里有原生笔迹，draft.js 据此不显示自己的工具条、不碰触摸。
     /// snap：1.9 起能把一道题的新笔迹导出成图（问答面板的"带上草稿纸"，kit/draft.js v13 据此才出按钮）。
     /// snapRect：1.10 起 snap 认 rect / scale（按纸面范围导出），回复带 box / bounds / part / scale。
@@ -123,6 +165,8 @@ final class InkLayer: NSObject {
         if !ShotVariant.on("nowarm") { DispatchQueue.main.async { self.buildTools(); self.warmEraser("launch") } }
         canvas.layer.mask = maskLayer
         canvas.drawingGestureRecognizer.addTarget(self, action: #selector(drawingGesture(_:)))
+        // 1.11 ①：系统分发完每批触摸以后看一眼有没有被取消的手指（只读）
+        TouchClock.onTouches = { [weak self] e in self?.afterTouches(e) }
 
         toggle.isHidden = true
         toggle.addTarget(self, action: #selector(togglePressed), for: .touchUpInside)
@@ -302,6 +346,7 @@ final class InkLayer: NSObject {
         let sum = "open=\(open) id=\((body["id"] as? String).map { InkStore.key($0) } ?? "nil") rects=\((body["rects"] as? [Any])?.count ?? 0)"
         if sum != lastStateLog { lastStateLog = sum; InkDiag.shared.log("msg state " + sum) }
         applyTool(tool: body["tool"] as? String, color: body["color"] as? String, finger: body["finger"] as? Bool)
+        notePalmCfg(body["palm"])
         if let t = body["theme"] as? String, t != theme {
             theme = t
             let style: UIUserInterfaceStyle = t == "day" ? .light : .dark
@@ -499,6 +544,7 @@ final class InkLayer: NSObject {
         applyingView = false
         canvasSerial += 1
         canvasHadInk = !c.drawing.strokes.isEmpty
+        episode = nil   // ①：旧画布上的手势段作废（③ 的待修批次按画布身份核对，换了画布自然作废）
         applyMask()
         return Int((ProcessInfo.processInfo.systemUptime - t0) * 1000)
     }
@@ -506,6 +552,7 @@ final class InkLayer: NSObject {
     private func openUI() {
         InkDiag.shared.touchLogging = true
         MainBeat.start()
+        episode = nil; fingerDown.removeAll()
         ghostGuard()
         removeEditMenus()
         // 换过画布时 PencilKit 可能在之后的布局里才挂上编辑菜单的交互：下一拍再摘一次
@@ -521,6 +568,7 @@ final class InkLayer: NSObject {
         // 收起：撤销记录清掉（网页那边每次清空记的旧稿也清掉了，两边一一对应）
         canvas.undoManager?.removeAllActions()
         tellUndo()
+        episode = nil; fingerDown.removeAll()
         let rc = canvas.isFirstResponder ? canvas.resignFirstResponder() : true
         canvas.isHidden = true
         // 画布不当第一响应者（InkCanvas.canBecomeFirstResponder = false），网页一直是，不用再交回去。
@@ -594,6 +642,7 @@ final class InkLayer: NSObject {
     }
 
     private func setView(x: CGFloat, y: CGFloat, z: CGFloat) {
+        episode = nil   // ①：程序摆的取景窗（zoomTo、回到 100%、恢复、转屏、放回本身）以后，之前的手势段作废
         applyingView = true
         let zz = min(max(z, canvas.minimumZoomScale), canvas.maximumZoomScale)
         if abs(canvas.zoomScale - zz) > 1e-9 { canvas.setZoomScale(zz, animated: false) }
@@ -673,6 +722,8 @@ final class InkLayer: NSObject {
         let p = gr.location(in: canvas.superview)
         if gr.state == .began {
             canvas.penDown = true
+            episode = nil   // ①：笔落过，之前的挪纸 / 缩放不再放回
+
             // 掌根先压在工具条上、笔后落下：网页工具条上那一下还没抬起的按下作废（不然掌根一抬就算点了一下）
             webView?.evaluateJavaScript("window.Kit && Kit.draft && Kit.draft.native && Kit.draft.native.penDown && Kit.draft.native.penDown()", completionHandler: nil)
         }
@@ -759,6 +810,7 @@ final class InkLayer: NSObject {
     private func load() {
         loadToken += 1
         let token = loadToken
+        episode = nil   // ①：换题，之前的手势段作废（③ 的待修批次按 loadToken 核对，自然作废）
         changedSinceLoad = false
         dirtyDrawing = false
         dirtyView = false
@@ -1132,6 +1184,7 @@ final class InkLayer: NSObject {
                 "toggle": [Double(tf.minX), Double(tf.minY), Double(tf.width), Double(tf.height)], "toggleHidden": toggle.isHidden,
                 "policy": canvas.drawingPolicy == .anyInput ? "anyInput" : (canvas.drawingPolicy == .pencilOnly ? "pencilOnly" : "default"), "lastTouchEnd": [Double(lastTouchEnd.x), Double(lastTouchEnd.y)], "log": InkDiag.shared.tail(30)]
         out["pb"] = pb; out["paperBounds"] = paperB; out["ghost"] = ghostInfo; out["canvasN"] = canvasSerial; out["canvasInHost"] = inHost
+        out.merge(palmDebugInfo()) { a, _ in a }   // 1.11：palm、lastFling、lastPalmBack、jumpLines、jumpTest
         return out
     }
 
@@ -1140,7 +1193,7 @@ final class InkLayer: NSObject {
     /// 清空 / 撤销清空要存盘（第 1 条）、同题两次上传按顺序（第 3 条）、怪字符题号上下对得上（第 23 条）、时间是整数毫秒（第 24 条）。
     /// 1.8：撤销走 PencilKit 的撤销管理器（工具盘上的撤销按钮用的就是它）。
     func selfTest(done: @escaping ([String: Any]) -> Void) {
-        var out: [String: Any] = [:]
+        var out: [String: Any] = InkLayer.palmSelfTest()   // 1.11：palmCfgParse、jumpCheckCases、jumpTrimKeeps
         // 合并认"同一笔"的键：存盘再读回，和内存里那份合并，笔画数不能变多（第 5 条）
         let sample = PKDrawing(strokes: InkLayer.sampleStrokes())
         if let back = try? PKDrawing(data: sample.dataRepresentation()) {
@@ -1207,8 +1260,530 @@ final class InkLayer: NSObject {
     }
 }
 
+// MARK: - 1.11 防手掌：① 被系统取消的手指带走的纸放回原处、② 关惯性、③ 落笔首点跳变修头 / 删假笔
+// 原则：不改滚动视图自带识别器的任何属性（只读 state），不搬 PencilKit 的手势，不接管触摸；状态对不上就什么都不做，只记一行日志。
+
+extension InkLayer {
+
+    // ---- 日志里的数（不是有限数时写 nan，不拿它转 Int） ----
+    fileprivate static func i0(_ v: CGFloat) -> String {
+        guard v.isFinite, abs(v) < 1e12 else { return "nan" }
+        return String(Int(v.rounded()))
+    }
+    fileprivate static func ms(_ d: Double) -> String {
+        guard d.isFinite, abs(d) < 1e9 else { return "nan" }
+        return String(Int((d * 1000).rounded()))
+    }
+    fileprivate static func r3(_ v: CGFloat) -> String {
+        guard v.isFinite else { return "nan" }
+        return String(format: "%.3f", Double(v))
+    }
+
+    // ---- ⑤ 开关 ----
+
+    /// 网页 palm 字段 → 开关。不是字典（没有这个字段、null）= 全开；每项认 1 / 0、true / false，缺项或类型不对 = 开
+    static func palmCfg(_ raw: Any?) -> PalmCfg {
+        guard let p = raw as? [String: Any] else { return PalmCfg() }
+        func on(_ k: String) -> Bool { (p[k] as? NSNumber)?.boolValue ?? true }
+        return PalmCfg(back: on("back"), fling: on("fling"), trim: on("trim"))
+    }
+
+    /// 每条状态消息都按它定开关；变了、或这次运行收到的第一条，记一行（真机日志里看得出网页的字段到没到）
+    fileprivate func notePalmCfg(_ raw: Any?) {
+        let c = InkLayer.palmCfg(raw)
+        let src = (raw as? [String: Any]) != nil ? "web" : "default"
+        if palmCfgLogged && c == webPalm && src == webPalmSrc { return }
+        webPalm = c
+        webPalmSrc = src
+        palmCfgLogged = true
+        logPalmCfg()
+    }
+
+    fileprivate func logPalmCfg() {
+        let c = palm
+        let src = palmOverride != nil ? "test" : webPalmSrc
+        InkDiag.shared.log("palm cfg back=\(c.back ? 1 : 0) fling=\(c.fling ? 1 : 0) trim=\(c.trim ? 1 : 0) src=\(src) age=\(palmMaxAge)")
+    }
+
+    /// 测试命令 palm back|fling|trim on|off、palm age <秒>|auto、palm auto（回到跟网页走、时限 1 秒）
+    func testPalm(_ a: [String]) {
+        guard let k = a.first else { return }
+        let on = a.count > 1 && a[1] == "on"
+        var c = palmOverride ?? webPalm
+        switch k {
+        case "back":
+            c.back = on; palmOverride = c
+        case "fling":
+            c.fling = on; palmOverride = c
+        case "trim":
+            c.trim = on; palmOverride = c
+        case "age":
+            if a.count > 1, let s = Double(a[1]), s.isFinite, s > 0 { palmMaxAge = s } else { palmMaxAge = 1.0 }
+        case "auto":
+            palmOverride = nil
+            palmMaxAge = 1.0
+        default:
+            InkDiag.shared.log("test palm: unknown \(k)")
+            return
+        }
+        logPalmCfg()
+    }
+
+    // ---- ① 纸被带走放回 ----
+
+    fileprivate static func tracking(_ g: UIGestureRecognizer?) -> Bool {
+        guard let g = g else { return false }
+        return g.state == .began || g.state == .changed
+    }
+
+    fileprivate static func sameView(_ a: (x: CGFloat, y: CGFloat, z: CGFloat), _ x: CGFloat, _ y: CGFloat, _ z: CGFloat) -> Bool {
+        let dx = abs(a.x - x), dy = abs(a.y - y), dz = abs(a.z - z)
+        return dx <= 0.5 && dy <= 0.5 && dz <= 0.0005
+    }
+
+    fileprivate func stopScrolling(_ sv: UIScrollView) {
+        if #available(iOS 17.4, *) {
+            sv.stopScrollingAndZooming()
+        } else {
+            sv.setContentOffset(sv.contentOffset, animated: false)
+        }
+    }
+
+    /// 开始拖 / 开始缩放：上一段还没停（惯性里又按上来），或者另一个识别器还在跟手（一指拖着放下第二指变缩放），算续段；否则新开一段。然后存一张快照
+    fileprivate func episodeBegin(zooming: Bool) {
+        var other: UIGestureRecognizer? = canvas.pinchGestureRecognizer
+        if zooming { other = canvas.panGestureRecognizer }
+        var ep = PalmEpisode()
+        if let cur = episode, cur.endedAt == nil || InkLayer.tracking(other) { ep = cur }
+        let v = view
+        ep.snaps.append(PalmSnap(at: ProcessInfo.processInfo.systemUptime, x: v.x, y: v.y, z: v.z))
+        if ep.snaps.count > 8 { ep.snaps.removeFirst(ep.snaps.count - 8) }
+        ep.endedAt = nil
+        episode = ep
+    }
+
+    /// 停下（拖完不减速、减速完、缩放完）：记时刻和取景窗
+    fileprivate func episodeEnded() {
+        guard var ep = episode else { return }
+        let v = view
+        ep.endedAt = ProcessInfo.processInfo.systemUptime
+        ep.endX = v.x
+        ep.endY = v.y
+        ep.endZ = v.z
+        episode = ep
+    }
+
+    /// 这下手指身上挂着画布的拖动 / 缩放识别器（分发完按下那一批时看）
+    fileprivate func touchOnPaper(_ t: UITouch) -> Bool {
+        guard let grs = t.gestureRecognizers else { return false }
+        let pan: UIGestureRecognizer = canvas.panGestureRecognizer
+        let pinch: UIGestureRecognizer? = canvas.pinchGestureRecognizer
+        return grs.contains { g in g === pan || g === pinch }
+    }
+
+    /// 系统分发完一批触摸以后（TouchClock.onTouches）：记纸上手指的按下时刻；有被取消的，看要不要把纸放回去
+    fileprivate func afterTouches(_ e: UIEvent) {
+        guard isOpen, !canvas.isHidden, let all = e.allTouches else { return }
+        var cancelledDowns: [TimeInterval] = []
+        for t in all where t.type == .direct {
+            let k = ObjectIdentifier(t)
+            switch t.phase {
+            case .began:
+                if touchOnPaper(t) {
+                    if fingerDown.count >= 20 { fingerDown.removeAll() }
+                    fingerDown[k] = t.timestamp
+                }
+            case .ended:
+                fingerDown.removeValue(forKey: k)
+            case .cancelled:
+                if let tb = fingerDown.removeValue(forKey: k) { cancelledDowns.append(tb) }
+            default:
+                break
+            }
+        }
+        if !cancelledDowns.isEmpty { palmBack(cancelledDowns) }
+    }
+
+    /// ①：被系统取消的手指按下以后纸才开始被拖 / 被捏（这一段的快照里有按下以后存的），就把纸放回那张快照、停掉惯性。
+    /// 不放回：开关关了、手指按下超过时限、手势在它按下之前就开始了、还有手指在拖、笔落着、纸停下超过 0.5 秒或停下后又动过。
+    fileprivate func palmBack(_ downs: [TimeInterval]) {
+        guard let ep = episode else { return }   // 纸没动过：不记（TouchClock 已经记了取消那一行）
+        let now = ProcessInfo.processInfo.systemUptime
+        let oldest = downs.min() ?? now
+        func skip(_ why: String, _ tb: TimeInterval) {
+            InkDiag.shared.log("palm back skip: why=\(why) age=\(InkLayer.ms(now - tb))ms snaps=\(ep.snaps.count)")
+        }
+        guard palm.back else { skip("off", oldest); return }
+        let fresh = downs.filter { now - $0 <= palmMaxAge }
+        guard let tb = fresh.min() else { skip("old", oldest); return }
+        guard let target = ep.snaps.first(where: { $0.at >= tb - 0.010 }) else { skip("before", tb); return }
+        guard target.x.isFinite, target.y.isFinite, target.z.isFinite, target.z > 0 else { skip("bad", tb); return }
+        if InkLayer.tracking(canvas.panGestureRecognizer) || InkLayer.tracking(canvas.pinchGestureRecognizer) { skip("tracking", tb); return }
+        if canvas.penDown { skip("pen", tb); return }
+        let decel = canvas.isDecelerating
+        var settled: TimeInterval = -1
+        if let end = ep.endedAt {
+            settled = now - end
+            if !decel && settled > 0.5 { skip("settled", tb); return }
+            if !decel && !InkLayer.sameView(view, ep.endX, ep.endY, ep.endZ) { skip("moved", tb); return }
+        }
+        let from = view
+        stopScrolling(canvas)
+        setView(x: target.x, y: target.y, z: target.z)   // setView 里清掉手势段
+        viewMoved()
+        let moved = hypot(from.x - target.x, from.y - target.y)
+        let ratio: CGFloat = from.z > 0 ? target.z / from.z : 0
+        let head = "palm back: to \(InkLayer.i0(target.x)),\(InkLayer.i0(target.y)),\(InkLayer.r3(target.z)) from \(InkLayer.i0(from.x)),\(InkLayer.i0(from.y)),\(InkLayer.r3(from.z))"
+        let tail = " moved=\(InkLayer.i0(moved))pt zoom×\(InkLayer.r3(ratio)) age=\(InkLayer.ms(now - tb))ms lead=\(InkLayer.ms(target.at - tb))ms snaps=\(ep.snaps.count) decel=\(decel ? 1 : 0) settled=\(settled < 0 ? "-1" : InkLayer.ms(settled))ms"
+        InkDiag.shared.log(head + tail)
+        let fx = from.x.isFinite ? Double(from.x) : 0, fy = from.y.isFinite ? Double(from.y) : 0, fz = from.z.isFinite ? Double(from.z) : 0
+        lastPalmBack = ["to": [Double(target.x), Double(target.y), Double(target.z)], "from": [fx, fy, fz], "wall": TouchClock.wall(now)]
+        let ref = ObjectIdentifier(canvas), qid = id, token = loadToken
+        let tx = target.x, ty = target.y, tz = target.z
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.palmRecheck(ref: ref, qid: qid, token: token, x: tx, y: ty, z: tz)
+        }
+    }
+
+    /// 放回 150 毫秒后复查：纸还开着、同一块画布、同一道题同一次读盘、笔没按着、没有新的手势段，才看；还在滑就再停一次、再放一次（只补这一次）
+    fileprivate func palmRecheck(ref: ObjectIdentifier, qid: String?, token: Int, x: CGFloat, y: CGFloat, z: CGFloat) {
+        guard isOpen, ObjectIdentifier(canvas) == ref, id == qid, loadToken == token, !canvas.penDown, episode == nil else {
+            InkDiag.shared.log("palm back check: skip (paper, question or gesture changed)")
+            return
+        }
+        let v = view
+        if InkLayer.sameView(v, x, y, z) { InkDiag.shared.log("palm back check: ok"); return }
+        let d = hypot(v.x - x, v.y - y)
+        if canvas.isDecelerating {
+            stopScrolling(canvas)
+            setView(x: x, y: y, z: z)
+            viewMoved()
+            InkDiag.shared.log("palm back check: drift d=\(InkLayer.i0(d))pt decel=1 refix=1")
+        } else {
+            InkDiag.shared.log("palm back check: drift d=\(InkLayer.i0(d))pt decel=0 refix=0")
+        }
+    }
+
+    // ---- ③ 落笔首点跳变 ----
+
+    /// 屏幕上跳了多远才算（点）：回放里 19 次假跳最小 84 点、其余 4548 次落笔最大 32 点，27352 笔在缩放 1–2.2 时 40–70 都只命中已知那一笔
+    static let jumpMin: CGFloat = 60
+    static let jumpMaxDt: Double = 0.030
+    static let jumpWithin: Double = 0.040
+    static let jumpTight: CGFloat = 12
+
+    /// 判据（纯函数）：开头 3 段里有一段在屏幕上 ≥ 60 点、用时 ≤ 30 毫秒、跳到的那个点在开笔 40 毫秒以内，而且跳之前的点都离第一个点 ≤ 12 点：
+    /// 去掉跳之前的点（drop 个）；剩下的不到 2 个点，或者范围 < 3 点而且时长 < 60 毫秒：整笔删（whole）。p 是画布内容坐标，z 是缩放。
+    static func jumpCheckPoints(_ p: [CGPoint], _ t: [Double], z: CGFloat) -> JumpVerdict? {
+        let n = min(p.count, t.count)
+        guard n >= 2, z.isFinite, z > 0 else { return nil }
+        let segs = min(3, n - 1)
+        for j in 0..<segs {
+            let since = t[j + 1] - t[0]
+            if since > jumpWithin { break }
+            let dt = t[j + 1] - t[j]
+            let dx = p[j + 1].x - p[j].x
+            let dy = p[j + 1].y - p[j].y
+            let d = hypot(dx, dy) * z
+            guard d >= jumpMin, dt >= 0, dt <= jumpMaxDt else { continue }
+            var tight = true
+            for i in 0...j {
+                let e = hypot(p[i].x - p[0].x, p[i].y - p[0].y) * z
+                if !(e <= jumpTight) { tight = false }
+            }
+            if !tight { return nil }
+            let first = p[j + 1]
+            var ext: CGFloat = 0
+            for i in (j + 1)..<n {
+                let e = hypot(p[i].x - first.x, p[i].y - first.y) * z
+                if e > ext { ext = e }
+            }
+            let rest = n - (j + 1)
+            let restDur = t[n - 1] - t[j + 1]
+            let whole = rest < 2 || (ext < 3 && restDur < 0.060)
+            return JumpVerdict(whole: whole, drop: j + 1, n: n, seg: d, dt: dt, ext: ext, restDur: restDur)
+        }
+        return nil
+    }
+
+    static func jumpCheck(_ s: PKStroke, z: CGFloat) -> JumpVerdict? {
+        let pts = Array(s.path)
+        let tf = s.transform
+        let p: [CGPoint] = pts.map { $0.location.applying(tf) }
+        let t: [Double] = pts.map { $0.timeOffset }
+        return jumpCheckPoints(p, t, z: z)
+    }
+
+    /// 去掉开头 drop 个控制点（墨水、变换、蒙版、创建时间照旧）；剩不到 2 个点返回 nil
+    static func trimmedStroke(_ s: PKStroke, drop: Int) -> PKStroke? {
+        let pts = Array(s.path)
+        guard drop >= 1, pts.count - drop >= 2 else { return nil }
+        let kept = Array(pts[drop...])
+        var out = s
+        out.path = PKStrokePath(controlPoints: kept, creationDate: s.path.creationDate)
+        return out
+    }
+
+    /// 修过的那一笔：除了点数少了 drop 个，别的都没变
+    static func keptAttributes(_ a: PKStroke, _ b: PKStroke, drop: Int) -> Bool {
+        let date = a.path.creationDate == b.path.creationDate
+        let tf = a.transform == b.transform
+        let type = a.ink.inkType == b.ink.inkType
+        let color = a.ink.color == b.ink.color
+        let mask = (a.mask == nil) == (b.mask == nil)
+        let fewer = b.path.count == a.path.count - drop
+        return date && tf && type && color && mask && fewer
+    }
+
+    /// 一笔刚交到画布（笔画数正好 +1）：按交笔时的缩放判；判出来就排进待修批次，等笔抬起、上一笔交完再一次处理
+    fileprivate func jumpConsider(_ cv: PKCanvasView) {
+        guard cv === canvas, let s = cv.drawing.strokes.last else { return }
+        guard canvas.tool is PKInkingTool, loaded, id != nil else { return }
+        let age = Date().timeIntervalSince(s.path.creationDate)
+        guard age > -5, age < 30 else { return }   // 橡皮切出来的碎片、撤销回来的旧笔带的是旧时间
+        let z = canvas.zoomScale
+        guard let v = InkLayer.jumpCheck(s, z: z) else { return }
+        let seg = "seg=\(InkLayer.i0(v.seg))pt/\(InkLayer.ms(v.dt))ms z=\(InkLayer.r3(z))"
+        let detail = v.whole ? "n=\(v.n) \(seg) rest=\(InkLayer.r3(v.ext))pt/\(InkLayer.ms(v.restDur))ms" : "n=\(v.n) drop=\(v.drop) \(seg) kept=\(v.n - v.drop)"
+        let kind = v.whole ? "drop" : "trim"
+        guard palm.trim else { InkDiag.shared.log("jump skip: why=off kind=\(kind) \(detail)"); return }
+        guard !jumpFuse else { InkDiag.shared.log("jump skip: why=fuse kind=\(kind) \(detail)"); return }
+        let ref = ObjectIdentifier(canvas)
+        if let b = jumpBatch, b.canvasRef != ref || b.id != id || b.token != loadToken {
+            InkDiag.shared.log("jump skip: why=context n=\(b.items.count)")
+            jumpBatch = nil
+        }
+        let until = ProcessInfo.processInfo.systemUptime + 8
+        var b = jumpBatch ?? JumpBatch(items: [], canvasRef: ref, id: id, token: loadToken, until: until, waitLogged: false)
+        if b.items.count >= 32 {
+            InkDiag.shared.log("jump skip: why=overflow n=\(b.items.count + 1)")
+            jumpBatch = nil
+            return
+        }
+        b.items.append(JumpItem(key: InkStore.strokeKey(s), whole: v.whole, drop: v.drop, note: "jump \(kind): " + detail))
+        jumpBatch = b
+        if !jumpChain {
+            jumpChain = true
+            DispatchQueue.main.async { [weak self] in self?.jumpTick() }
+        }
+    }
+
+    /// 等待链（同一时刻只有一条）：每 50 毫秒看一次，笔没按着、上一笔交完了就处理；画布 / 题号 / 读盘变了整批丢；等满 8 秒整批丢
+    fileprivate func jumpTick() {
+        guard let b = jumpBatch else { jumpChain = false; return }
+        let same = b.canvasRef == ObjectIdentifier(canvas) && b.id == id && b.token == loadToken
+        if !same || !isOpen || !loaded {
+            InkDiag.shared.log("jump skip: why=context n=\(b.items.count)")
+            jumpBatch = nil; jumpChain = false
+            return
+        }
+        if !palm.trim || jumpFuse {
+            InkDiag.shared.log("jump skip: why=\(jumpFuse ? "fuse" : "off") n=\(b.items.count)")
+            jumpBatch = nil; jumpChain = false
+            return
+        }
+        if canvas.penDown || pendingStroke {
+            if ProcessInfo.processInfo.systemUptime > b.until {
+                InkDiag.shared.log("jump skip: why=timeout n=\(b.items.count)")
+                jumpBatch = nil; jumpChain = false
+                return
+            }
+            if !b.waitLogged {
+                jumpBatch?.waitLogged = true
+                InkDiag.shared.log("jump wait: pen down or last stroke not committed n=\(b.items.count)")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.jumpTick() }
+            return
+        }
+        jumpBatch = nil; jumpChain = false
+        jumpApply(b)
+    }
+
+    /// 一次换笔迹把批里还找得到的都处理完（按指纹找；找不到的丢掉）。动手前核对：新笔画数 = 旧的 − 整笔删的，修头的除了点数别的都没变；对不上就不换。
+    /// 换完清撤销栈（用代码换过 drawing 以后 PencilKit 自带的撤销会失灵：按钮亮着点了没反应），不登记自己的撤销
+    fileprivate func jumpApply(_ b: JumpBatch) {
+        let now = ProcessInfo.processInfo.systemUptime
+        jumpDone = jumpDone.filter { now - $0 <= 60 }
+        var want: [String: JumpItem] = [:]
+        for it in b.items { want[it.key] = it }
+        let old = canvas.drawing
+        var out: [PKStroke] = []
+        var used = Set<String>()
+        var dropped = 0, trimmed = 0, bad = 0
+        var notes: [String] = []
+        for s in old.strokes {
+            let k = InkStore.strokeKey(s)
+            guard !used.contains(k), let it = want[k] else { out.append(s); continue }
+            used.insert(k)
+            if it.whole {
+                dropped += 1
+                notes.append(it.note)
+                continue
+            }
+            guard let t = InkLayer.trimmedStroke(s, drop: it.drop), InkLayer.keptAttributes(s, t, drop: it.drop) else {
+                bad += 1
+                out.append(s)
+                continue
+            }
+            out.append(t)
+            trimmed += 1
+            notes.append(it.note)
+        }
+        let fixed = dropped + trimmed
+        if bad > 0 || out.count != old.strokes.count - dropped {
+            InkDiag.shared.log("jump skip: why=count strokes=\(old.strokes.count) out=\(out.count) dropped=\(dropped) bad=\(bad)")
+            return
+        }
+        if fixed == 0 { InkDiag.shared.log("jump skip: why=gone n=\(b.items.count)"); return }
+        if jumpDone.count + fixed > 40 {
+            jumpFuse = true
+            InkDiag.shared.log("jump off: too many (\(jumpDone.count + fixed) strokes in 60s), off for this run")
+            return
+        }
+        jumpDone.append(contentsOf: Array(repeating: now, count: fixed))
+        var d = old
+        d.strokes = out
+        setDrawing(d, "jump")
+        canvas.undoManager?.removeAllActions()
+        changed()
+        tellUndo()
+        jumpLines += notes.count
+        for l in notes { InkDiag.shared.log(l) }
+        if canvas.drawing.strokes.count != out.count { InkDiag.shared.log("jump check after: strokes=\(canvas.drawing.strokes.count) want \(out.count)") }
+        if b.items.count > fixed { InkDiag.shared.log("jump skip: why=gone n=\(b.items.count - fixed) (rest of the batch applied)") }
+    }
+
+    /// 测试用（命令 jump trim / jump drop）：在屏幕左中造一笔"首点在右边 200 点"的笔画，像 PencilKit 交笔一样直接给画布换上（不挡回调），
+    /// 再显式走一次 drawingChanged（系统同步回调过的话这一次笔画数和 lastCount 一样，③ 不会判第二遍）。系统自己回调了没有只记不判
+    func testJump(_ kind: String) {
+        let v = view
+        guard isOpen, id != nil, v.z > 0, v.z.isFinite, v.x.isFinite, v.y.isFinite else {
+            InkDiag.shared.log("jump test: paper not open")
+            return
+        }
+        let sx = canvas.bounds.width * 0.3, sy = canvas.bounds.height * 0.5
+        let o = InkLayer.origin
+        var pts: [PKStrokePoint] = []
+        func add(_ x: CGFloat, _ y: CGFloat, _ t: Double) {
+            let p = CGPoint(x: (x - v.x) / v.z + o, y: (y - v.y) / v.z + o)
+            pts.append(PKStrokePoint(location: p, timeOffset: t, size: CGSize(width: 3, height: 3), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2))
+        }
+        add(sx + 200, sy, 0)
+        if kind == "drop" {
+            add(sx, sy, 0.009)
+        } else {
+            for i in 0..<20 {
+                let f = CGFloat(i)
+                add(sx + f * 3, sy + f * 2, 0.005 + Double(i) * 0.004)
+            }
+        }
+        let st = PKStroke(ink: PKInk(.pen, color: InkLayer.defaultInk), path: PKStrokePath(controlPoints: pts, creationDate: Date()))
+        var d = canvas.drawing
+        let n0 = d.strokes.count
+        d.strokes.append(st)
+        let c0 = drawChangeCalls
+        canvas.drawing = d   // 不设 settingDrawing：和 PencilKit 交笔一样让回调进来
+        let sync = drawChangeCalls > c0
+        drawingChanged(canvas)
+        jumpTestInfo = ["kind": kind, "at": [Double(sx), Double(sy)], "before": n0, "systemCallbackSync": sync]
+        InkDiag.shared.log("jump test \(kind): synthetic stroke at \(InkLayer.i0(sx)),\(InkLayer.i0(sy)) strokes \(n0)->\(n0 + 1); system callback during assignment=\(sync)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self = self else { return }
+            let any = self.drawChangeCalls > c0
+            self.jumpTestInfo["systemCallbackBy500ms"] = any
+            InkDiag.shared.log("jump test \(kind): system callback within 500ms=\(any)")
+        }
+    }
+
+    /// 状态文件里 1.11 那几项
+    func palmDebugInfo() -> [String: Any] {
+        let c = palm
+        let cfg: [String: Any] = ["back": c.back, "fling": c.fling, "trim": c.trim, "age": Double(palmMaxAge), "src": palmOverride != nil ? "test" : webPalmSrc]
+        return ["palm": cfg, "lastFling": lastFling, "lastPalmBack": lastPalmBack, "jumpLines": jumpLines, "jumpTest": jumpTestInfo,
+                "drawChangeCalls": drawChangeCalls, "jumpFuse": jumpFuse]
+    }
+
+    /// 自检（纯函数，截图模式 selftest 里跑）：开关解析、跳变判据、修头保留属性
+    static func palmSelfTest() -> [String: Any] {
+        var out: [String: Any] = [:]
+        let all = PalmCfg()
+        var noBack = all
+        noBack.back = false
+        var noFling = all
+        noFling.fling = false
+        let c1 = InkLayer.palmCfg(nil) == all
+        let c2 = InkLayer.palmCfg([String: Any]()) == all
+        let c3 = InkLayer.palmCfg(["back": 0]) == noBack
+        let c4 = InkLayer.palmCfg(["fling": false]) == noFling
+        let c5 = InkLayer.palmCfg(["trim": "x"]) == all
+        let c6 = InkLayer.palmCfg(NSNull()) == all
+        out["palmCfgParse"] = c1 && c2 && c3 && c4 && c5 && c6
+
+        var res: [String] = []
+        var ok = true
+        func expect(_ name: String, _ got: String, _ want: String) {
+            res.append("\(name)=\(got)")
+            if got != want { ok = false }
+        }
+        func got(_ p: [CGPoint], _ t: [Double], _ z: CGFloat) -> String {
+            guard let r = InkLayer.jumpCheckPoints(p, t, z: z) else { return "none" }
+            return r.whole ? "drop" : "trim\(r.drop)"
+        }
+        var tail: [CGPoint] = []
+        var tt: [Double] = []
+        for i in 0..<20 {
+            tail.append(CGPoint(x: Double(i) * 2, y: Double(i)))
+            tt.append(0.005 + Double(i) * 0.004)
+        }
+        let far = CGPoint(x: 200, y: 0), o = CGPoint(x: 0, y: 0)
+        let tt0: [Double] = tt.map { $0 - 0.005 }
+        let farTail: [CGPoint] = [far] + tail
+        let farT: [Double] = [0] + tt
+        let twoTail: [CGPoint] = [far, CGPoint(x: 201, y: 0)] + tail
+        let twoT: [Double] = [0, 0.003] + tt.map { $0 + 0.004 }
+        let looseP: [CGPoint] = [o, CGPoint(x: 20, y: 0), CGPoint(x: 220, y: 0), CGPoint(x: 222, y: 1)]
+        let looseT: [Double] = [0, 0.004, 0.008, 0.012]
+        let nearTail: [CGPoint] = [CGPoint(x: 59, y: 0)] + tail
+        let at61: [CGPoint] = [CGPoint(x: 61, y: 0)] + tail
+        expect("normal", got(tail, tt0, 1), "none")
+        expect("first", got(farTail, farT, 1), "trim1")
+        expect("double", got(twoTail, twoT, 1), "trim2")
+        expect("short", got([far, o], [0, 0.009], 1), "drop")
+        expect("late", got([o, o, far, CGPoint(x: 202, y: 0)], [0, 0.025, 0.050, 0.054], 1), "none")
+        expect("zoomedOut", got(farTail, farT, 0.2), "none")
+        expect("loose", got(looseP, looseT, 1), "none")
+        expect("held", got([far, o, CGPoint(x: 1, y: 0)], [0, 0.005, 0.2], 1), "trim1")
+        expect("below", got(nearTail, farT, 1), "none")
+        expect("at61", got(at61, farT, 1), "trim1")
+        expect("empty", got([], [], 1), "none")
+        expect("one", got([o], [0], 1), "none")
+        expect("nan", got([far, CGPoint(x: CGFloat.nan, y: 0), o], [0, 0.005, 0.01], 1), "none")
+        out["jumpCheckCases"] = ok
+        out["jumpCheckGot"] = res.joined(separator: " ")
+
+        var pts: [PKStrokePoint] = []
+        for i in 0..<6 {
+            pts.append(PKStrokePoint(location: CGPoint(x: 100 + Double(i) * 5, y: 100), timeOffset: Double(i) * 0.004,
+                                     size: CGSize(width: 3, height: 3), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2))
+        }
+        let s = PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: pts, creationDate: Date()))
+        var keeps = false
+        if let t1 = InkLayer.trimmedStroke(s, drop: 1) { keeps = InkLayer.keptAttributes(s, t1, drop: 1) && t1.path.count == 5 }
+        let tooMany = InkLayer.trimmedStroke(s, drop: 5) == nil
+        let zero = InkLayer.trimmedStroke(s, drop: 0) == nil
+        out["jumpTrimKeeps"] = keeps && tooMany && zero
+        return out
+    }
+}
+
 extension InkLayer: PKCanvasViewDelegate {
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        drawChangeCalls += 1
+        drawingChanged(canvasView)
+    }
+
+    /// 画布内容变了（写、擦、撤销重做；系统回调和测试命令 jump 走的都是这一个）。1.11：笔画数正好 +1 时看 ③
+    func drawingChanged(_ canvasView: PKCanvasView) {
         guard !settingDrawing else { return }
         let n = canvasView.drawing.strokes.count
         if let late = lateStroke {
@@ -1230,10 +1805,12 @@ extension InkLayer: PKCanvasViewDelegate {
         pendingStroke = false
         if n > 0 { canvasHadInk = true }
         InkDiag.shared.log("strokes \(lastCount)->\(n) tool=\(InkLayer.toolName(canvasView.tool))" + gap)
+        let prev = lastCount
         lastCount = n
         tellUndo()
         guard id != nil else { return }
         changed()
+        if n == prev + 1 { jumpConsider(canvasView) }   // ③：只看"正好多了一笔"
     }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
@@ -1258,21 +1835,52 @@ extension InkLayer: PKCanvasViewDelegate {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         viewSettled = true
+        episodeBegin(zooming: false)
         InkDiag.shared.log("pan begin touches=\(scrollView.panGestureRecognizer.numberOfTouches)")
     }
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         viewSettled = true
+        episodeBegin(zooming: true)
         InkDiag.shared.log("zoom begin z=\((scrollView.zoomScale * 1000).rounded() / 1000)")
     }
 
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate { viewMoved() }
+    /// ②：抬手时系统算出来要滑多远；开关开着就把目标改成当前位置（不滑）。关着照样记，以后能拿来定门槛
+    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+        let cur = scrollView.contentOffset
+        let target = targetContentOffset.pointee
+        let raw = hypot(target.x - cur.x, target.y - cur.y)
+        let coast: CGFloat = raw.isFinite ? raw : 0
+        let stop = palm.fling && coast > 0.5
+        if stop { targetContentOffset.pointee = cur }
+        let v = view
+        let lift: [Double] = [v.x, v.y, v.z].map { $0.isFinite ? Double($0) : 0 }
+        lastFling = ["coast": Double(coast), "stopped": stop, "viewAtLift": lift, "wall": TouchClock.wall(ProcessInfo.processInfo.systemUptime)]
+        guard coast > 0.5 else { return }
+        let vx = velocity.x.isFinite ? Double(velocity.x) : 0, vy = velocity.y.isFinite ? Double(velocity.y) : 0
+        InkDiag.shared.log("fling v=" + String(format: "%.2f,%.2f", vx, vy) + "pt/ms coast=\(InkLayer.i0(coast))pt stopped=\(stop ? 1 : 0)")
     }
 
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { viewMoved() }
+    /// ② 保险：改了目标还是开始减速（含被系统取消以后的惯性）：排到下一轮再看，还是同一块画布、还在减速才停，补记停下
+    func scrollViewWillBeginDecelerating(_ scrollView: UIScrollView) {
+        guard palm.fling else { return }
+        let ref = ObjectIdentifier(canvas)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, ObjectIdentifier(self.canvas) == ref, self.canvas.isDecelerating, self.palm.fling else { return }
+            self.stopScrolling(self.canvas)
+            InkDiag.shared.log("fling decel stopped")
+            self.episodeEnded()
+            self.viewMoved()
+        }
+    }
 
-    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) { viewMoved() }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { episodeEnded(); viewMoved() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { episodeEnded(); viewMoved() }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) { episodeEnded(); viewMoved() }
 
     /// 用户挪完 / 缩放完：这道题的取景窗由 App 定了，过一会儿存。
     func viewMoved() {
