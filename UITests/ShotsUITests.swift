@@ -352,9 +352,28 @@ final class ShotsUITests: XCTestCase {
         if let a = center(tg0), let b = center(wb) { cd = hypot(a.0 - b.0, a.1 - b.1) }
         step("closed, native button over web button", (web()["open"] as? Bool) == false && (native()["toggleHidden"] as? Bool) == false && cd < 1.5,
              "toggle=\(tg0) webBtn=\(wb) center diff \(String(format: "%.2f", cd))")
+        let inkLogURL = outDir.appendingPathComponent(name + ".ink.log")
+        func inkLogLines() -> [String] { ((try? String(contentsOf: inkLogURL, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
+        let il0 = inkLogLines().count   // 点开之前日志有几行：之后只看这次点开发出的 GET /draft
         let t1 = tapToggle(); settle(1.2)
         step("open by tapping draft button (one tap)", t1 && isOpen() && (web()["dtoolShown"] as? Bool) == true, "open=\(isOpen())")
-        step("v2 old draft present", v2() == 2, "v2=\(v2())")
+        // 读 v2 之前等旧稿回来（上限 10 秒）：同一份状态里网页开着、loading=false（占位稿已换成电脑回的那份，见 draft.js load()）。
+        // 等到、等不到都照旧断言；只是等结果出来，不重试任何动作
+        let ow0 = Date(), owEnd = ow0.addingTimeInterval(10)
+        var oldBack = false
+        while true {
+            let w = web()
+            oldBack = (w["open"] as? Bool) == true && (w["loading"] as? Bool) == false
+            if oldBack || Date() >= owEnd { break }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        let owMs = Int(Date().timeIntervalSince(ow0) * 1000)
+        let fetchLine = inkLogLines().dropFirst(il0).last(where: { $0.contains("fetch GET /draft?id=") && $0.contains(" took ") }) ?? ""
+        var tookNote = "no GET /draft reply line in app log"
+        if let r = fetchLine.range(of: " took ") {
+            tookNote = "request took " + String(fetchLine[r.upperBound...].prefix(while: { $0.isNumber })) + "ms"
+        }
+        step("v2 old draft present", v2() == 2, "v2=\(v2())" + " (waited \(owMs)ms for old draft, back=\(oldBack); \(tookNote))")
 
         // ---- 写 5 笔（命令让手指也写） ----
         cmd("finger on")
