@@ -94,6 +94,8 @@ final class InkLayer: NSObject {
     struct PalmCfg: Equatable { var back = true; var fling = true; var trim = true; var ageMs: Double = 250 }
     private var webPalm = PalmCfg()
     private var webPalmSrc = "default"
+    /// 时限的来源：网页 palm 字段里带了能用的 age 才是 web，否则 default（测试命令覆盖时日志写 test）
+    private var webAgeSrc = "default"
     private var palmOverride: PalmCfg?
     private var palmCfgLogged = false
     private var palm: PalmCfg { palmOverride ?? webPalm }
@@ -132,8 +134,9 @@ final class InkLayer: NSObject {
     /// ③ 只判"刚用墨水笔写下的那一笔"：画画手势正常结束时工具是墨水笔，就记一下时刻（最多 16 个）；笔画数正好 +1 时取走最早的一个（3 秒内的）才判。
     /// load、openUI、closeUI、renewCanvas 清空
     private var inkEnds: [TimeInterval] = []
-    /// ③ 清空以后能撤销清空（clearAll 登记的那一下）：这期间不修（修了会把那一下撤销一起清掉）。clearAll 置真；load、closeUI、撤销清空执行时置假
-    private var clearUndoable = false
+    /// ③ 撤销栈里还留着几个"撤销清空"（clearAll 登记的）：大于 0 时不修（修了会把它们一起清掉）。clearAll 加 1、撤销清空执行时减 1（不小于 0）；
+    /// App 自己清撤销栈的地方（load 开头和回调里、closeUI、testWipeAll、testReset、③ 自己）都归零
+    private var clearUndoDepth = 0
     /// 测试用：canvasViewDrawingDidChange 被系统调了几次；造跳变笔的那一次
     private var drawChangeCalls = 0
     private var jumpTestInfo: [String: Any] = [:]
@@ -578,7 +581,7 @@ final class InkLayer: NSObject {
         // 收起：撤销记录清掉（网页那边每次清空记的旧稿也清掉了，两边一一对应）
         canvas.undoManager?.removeAllActions()
         tellUndo()
-        episode = nil; fingerDown.removeAll(); lastPaperLift = 0; inkEnds.removeAll(); clearUndoable = false
+        episode = nil; fingerDown.removeAll(); lastPaperLift = 0; inkEnds.removeAll(); clearUndoDepth = 0
         let rc = canvas.isFirstResponder ? canvas.resignFirstResponder() : true
         canvas.isHidden = true
         // 画布不当第一响应者（InkCanvas.canBecomeFirstResponder = false），网页一直是，不用再交回去。
@@ -631,7 +634,7 @@ final class InkLayer: NSObject {
         let before = canvas.drawing
         InkDiag.shared.log("clear strokes \(before.strokes.count)->0")
         canvas.undoManager?.registerUndo(withTarget: self) { me in
-            me.clearUndoable = false   // 1.11 ③：撤销清空执行了，之后可以修
+            me.clearUndoDepth = max(0, me.clearUndoDepth - 1)   // 1.11 ③：这一下撤销清空执行了
             me.setDrawing(before, "undo-clear")
             me.changed()
             me.saveNow()   // 撤销清空也马上存（和清空一样，不走防抖）
@@ -639,7 +642,7 @@ final class InkLayer: NSObject {
             me.webView?.evaluateJavaScript("window.Kit && Kit.draft && Kit.draft.native && Kit.draft.native.unclear && Kit.draft.native.unclear()", completionHandler: nil)
         }
         setDrawing(PKDrawing(), "clear")
-        clearUndoable = true   // 1.11 ③：这一下撤销清空要留着，到换题 / 收纸 / 撤销清空为止不修
+        clearUndoDepth += 1   // 1.11 ③：这一下撤销清空要留着，在它被撤销、或撤销栈被 App 清掉之前不修
         changed()
         saveNow()   // 清空不走 1.2 秒防抖，马上存（清完马上被杀掉也不会回来）
         tellUndo()
@@ -827,11 +830,11 @@ final class InkLayer: NSObject {
         loadToken += 1
         let token = loadToken
         episode = nil   // ①：换题，之前的手势段作废（③ 的待修批次按 loadToken 核对，自然作废）
-        inkEnds.removeAll(); clearUndoable = false
+        inkEnds.removeAll()
         changedSinceLoad = false
         dirtyDrawing = false
         dirtyView = false
-        canvas.undoManager?.removeAllActions()
+        canvas.undoManager?.removeAllActions(); clearUndoDepth = 0
         tellUndo()
         guard let id = id else { loaded = true; setDrawing(PKDrawing(), "no-question"); return }
         loaded = false
@@ -849,7 +852,7 @@ final class InkLayer: NSObject {
                     self.setDrawing(d, "load-local")
                 }
             }
-            self.canvas.undoManager?.removeAllActions()
+            self.canvas.undoManager?.removeAllActions(); self.clearUndoDepth = 0
             self.tellUndo()
             if let v = local?.view { self.restoreView(v) }
             self.store.pull(id: id) { remote in
@@ -860,7 +863,7 @@ final class InkLayer: NSObject {
                     self.changed()
                 } else {
                     self.setDrawing(remote, "pull-remote")
-                    self.canvas.undoManager?.removeAllActions()
+                    self.canvas.undoManager?.removeAllActions(); self.clearUndoDepth = 0
                     self.tellUndo()
                 }
             }
@@ -1137,7 +1140,7 @@ final class InkLayer: NSObject {
         setDrawing(PKDrawing(), "test-wipe")
         dirtyDrawing = false; dirtyView = false; saveWork?.cancel(); saveWork = nil
         viewSettled = true; setView(x: 0, y: 0, z: 1)
-        canvas.undoManager?.removeAllActions()
+        canvas.undoManager?.removeAllActions(); clearUndoDepth = 0
         tellUndo()
     }
 
@@ -1146,7 +1149,7 @@ final class InkLayer: NSObject {
         setDrawing(PKDrawing(), "test-reset")
         changed()
         saveNow()
-        canvas.undoManager?.removeAllActions()
+        canvas.undoManager?.removeAllActions(); clearUndoDepth = 0
         tellUndo()
     }
 
@@ -1307,10 +1310,20 @@ extension InkLayer {
 
     /// palm.age（毫秒）：是数（不是 true / false）而且有限，就夹在 50–2000；没有、类型不对 = 250
     static func palmAgeMs(_ v: Any?) -> Double {
-        guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return 250 }
-        let d = n.doubleValue
-        guard d.isFinite else { return 250 }
+        guard let d = InkLayer.palmAgeGiven(v) else { return 250 }
         return min(max(d, 50), 2000)
+    }
+
+    /// palm.age 能不能用：是数（不是 true / false）而且有限，返回它；否则 nil
+    static func palmAgeGiven(_ v: Any?) -> Double? {
+        guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        let d = n.doubleValue
+        return d.isFinite ? d : nil
+    }
+
+    /// ③ 还有墨水笔写完、没交到画布的笔画（纯函数）：记录里有 3 秒内的
+    static func inkInFlight(_ q: [TimeInterval], now: TimeInterval) -> Bool {
+        q.contains { now - $0 <= 3 }
     }
 
     /// ③ 交笔时认"刚写的那一笔"（纯函数）：先丢 3 秒前的记录；笔画数正好 +1 且有记录 → 判，消掉最早的一条；
@@ -1332,10 +1345,13 @@ extension InkLayer {
     /// 每条状态消息都按它定开关；变了、或这次运行收到的第一条，记一行（真机日志里看得出网页的字段到没到）
     fileprivate func notePalmCfg(_ raw: Any?) {
         let c = InkLayer.palmCfg(raw)
-        let src = (raw as? [String: Any]) != nil ? "web" : "default"
-        if palmCfgLogged && c == webPalm && src == webPalmSrc { return }
+        let dict = raw as? [String: Any]
+        let src = dict != nil ? "web" : "default"
+        let ageSrc = InkLayer.palmAgeGiven(dict?["age"]) != nil ? "web" : "default"
+        if palmCfgLogged && c == webPalm && src == webPalmSrc && ageSrc == webAgeSrc { return }
         webPalm = c
         webPalmSrc = src
+        webAgeSrc = ageSrc
         palmCfgLogged = true
         logPalmCfg()
     }
@@ -1343,7 +1359,7 @@ extension InkLayer {
     fileprivate func logPalmCfg() {
         let c = palm
         let src = palmOverride != nil ? "test" : webPalmSrc
-        let ageSrc = palmAgeOverride != nil ? "test" : webPalmSrc
+        let ageSrc = palmAgeOverride != nil ? "test" : webAgeSrc
         InkDiag.shared.log("palm cfg back=\(c.back ? 1 : 0) fling=\(c.fling ? 1 : 0) trim=\(c.trim ? 1 : 0) src=\(src) age=\(InkLayer.ms(palmMaxAge))ms ageSrc=\(ageSrc)")
     }
 
@@ -1611,7 +1627,8 @@ extension InkLayer {
         }
     }
 
-    /// 等待链（同一时刻只有一条）：每 50 毫秒看一次，笔没按着、上一笔交完了就处理；画布 / 题号 / 读盘变了整批丢；等满 8 秒整批丢
+    /// 等待链（同一时刻只有一条）：每 50 毫秒看一次，笔没按着、上一笔交完了、墨水笔写完的都交上来了（inkEnds 里没有 3 秒内的记录）就处理；
+    /// 画布 / 题号 / 读盘变了整批丢；等满 8 秒整批丢
     fileprivate func jumpTick() {
         guard let b = jumpBatch else { jumpChain = false; return }
         let same = b.canvasN == canvasSerial && b.id == id && b.token == loadToken
@@ -1625,15 +1642,19 @@ extension InkLayer {
             jumpBatch = nil; jumpChain = false
             return
         }
-        if canvas.penDown || pendingStroke {
-            if ProcessInfo.processInfo.systemUptime > b.until {
+        // 还有写完没交上来的墨水笔笔画（inkEnds 里 3 秒内的记录）：一串假笔中途不换笔迹，接着等
+        let tNow = ProcessInfo.processInfo.systemUptime
+        inkEnds.removeAll(where: { tNow - $0 > 3 })
+        let inFlight = InkLayer.inkInFlight(inkEnds, now: tNow)
+        if canvas.penDown || pendingStroke || inFlight {
+            if tNow > b.until {
                 InkDiag.shared.log("jump skip: why=timeout n=\(b.items.count)")
                 jumpBatch = nil; jumpChain = false
                 return
             }
             if !b.waitLogged {
                 jumpBatch?.waitLogged = true
-                InkDiag.shared.log("jump wait: pen down or last stroke not committed n=\(b.items.count)")
+                InkDiag.shared.log("jump wait: pen down or ink stroke not committed (pen=\(canvas.penDown ? 1 : 0) pending=\(pendingStroke ? 1 : 0) inFlight=\(inkEnds.count)) n=\(b.items.count)")
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.jumpTick() }
             return
@@ -1645,8 +1666,8 @@ extension InkLayer {
     /// 一次换笔迹把批里还找得到的都处理完（按指纹找；找不到的丢掉）。动手前核对：新笔画数 = 旧的 − 整笔删的，修头的除了点数别的都没变；对不上就不换。
     /// 换完清撤销栈（用代码换过 drawing 以后 PencilKit 自带的撤销会失灵：按钮亮着点了没反应），不登记自己的撤销
     fileprivate func jumpApply(_ b: JumpBatch) {
-        if clearUndoable {   // 清空以后、撤销清空还在：修了会把那一下撤销一起清掉，整批放弃
-            InkDiag.shared.log("jump skip: why=undoclear n=\(b.items.count)")
+        if clearUndoDepth > 0 {   // 撤销栈里还有"撤销清空"：修了会把它一起清掉，整批放弃
+            InkDiag.shared.log("jump skip: why=undoclear n=\(b.items.count) depth=\(clearUndoDepth)")
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
@@ -1691,7 +1712,7 @@ extension InkLayer {
         var d = old
         d.strokes = out
         setDrawing(d, "jump")
-        canvas.undoManager?.removeAllActions()
+        canvas.undoManager?.removeAllActions(); clearUndoDepth = 0
         changed()
         tellUndo()
         jumpLines += notes.count
@@ -1751,7 +1772,7 @@ extension InkLayer {
         let c = palm
         let age: Double = palmMaxAge.isFinite ? Double(palmMaxAge) : -1
         let cfg: [String: Any] = ["back": c.back, "fling": c.fling, "trim": c.trim, "age": age, "src": palmOverride != nil ? "test" : webPalmSrc,
-                                  "ageSrc": palmAgeOverride != nil ? "test" : webPalmSrc]
+                                  "ageSrc": palmAgeOverride != nil ? "test" : webAgeSrc]
         return ["palm": cfg, "lastFling": lastFling, "lastPalmBack": lastPalmBack, "jumpLines": jumpLines, "jumpTest": jumpTestInfo,
                 "drawChangeCalls": drawChangeCalls, "jumpFuse": jumpFuse]
     }
@@ -1777,9 +1798,13 @@ extension InkLayer {
         let a5 = InkLayer.palmAgeMs("250") == 250
         let a6 = InkLayer.palmAgeMs(NSNumber(value: true)) == 250
         let a7 = InkLayer.palmCfg(["age": 400]).ageMs == 400
-        let ages = a1 && a2 && a3 && a4 && a5 && a6 && a7
+        let g1: Double? = InkLayer.palmAgeGiven(nil)
+        let g2: Double? = InkLayer.palmAgeGiven("250")
+        let g3: Double = InkLayer.palmAgeGiven(NSNumber(value: 250)) ?? -1
+        let a8 = g1 == nil && g2 == nil && g3 == 250
+        let ages = a1 && a2 && a3 && a4 && a5 && a6 && a7 && a8
         out["palmCfgParse"] = c1 && c2 && c3 && c4 && c5 && c6 && ages
-        out["palmAgeCases"] = [a1, a2, a3, a4, a5, a6, a7].map { $0 ? 1 : 0 }
+        out["palmAgeCases"] = [a1, a2, a3, a4, a5, a6, a7, a8].map { $0 ? 1 : 0 }
 
         var res: [String] = []
         var ok = true
@@ -1843,8 +1868,10 @@ extension InkLayer {
         let r4 = !e4.judge && e4.rest.isEmpty
         let r5 = !e5.judge && e5.rest == [99]
         let r6 = e6.judge && e6.rest == [99]
-        out["inkEndCases"] = r1 && r2 && r3 && r4 && r5 && r6
-        out["inkEndGot"] = [r1, r2, r3, r4, r5, r6].map { $0 ? 1 : 0 }
+        let f1 = InkLayer.inkInFlight(q0, now: 100), f2 = InkLayer.inkInFlight([99], now: 100), f3 = InkLayer.inkInFlight([96.5], now: 100)
+        let r7 = !f1 && f2 && !f3
+        out["inkEndCases"] = r1 && r2 && r3 && r4 && r5 && r6 && r7
+        out["inkEndGot"] = [r1, r2, r3, r4, r5, r6, r7].map { $0 ? 1 : 0 }
 
         var pts: [PKStrokePoint] = []
         for i in 0..<6 {
