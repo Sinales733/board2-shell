@@ -604,8 +604,8 @@ final class OfflineStore {
     private var index: [String: Set<String>]?
     private var queuedCount = 0
 
-    private static let maxBytes: Int64 = 1_500_000_000
-    private static let trimTo: Int64 = 1_200_000_000
+    private static let maxBytes: Int64 = 3_000_000_000
+    private static let trimTo: Int64 = 2_600_000_000
 
     init() {
         let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
